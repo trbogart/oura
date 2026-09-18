@@ -53,9 +53,17 @@ def iter_source_files(source: str) -> Iterator[Path]:
             yield root
 
 
+def existing_target_edf_names(target: Path) -> set:
+    """Names of .edf files already present anywhere in the target tree."""
+    if not target.exists():
+        return set()
+    return {f.name for f in target.rglob('*.edf')}
+
+
 def copy_datalog_files(source: str, target: Path) -> None:
     copied = 0
     skipped = 0
+    existing_names = existing_target_edf_names(target)
 
     for file in sorted(iter_source_files(source)):
         is_gz = file.name.lower().endswith('.edf.gz')
@@ -64,7 +72,7 @@ def copy_datalog_files(source: str, target: Path) -> None:
         dest_dir = target / date
         dest_file = dest_dir / dest_name
 
-        if dest_file.exists():
+        if dest_name in existing_names or dest_file.exists():
             skipped += 1
             continue
 
@@ -78,6 +86,7 @@ def copy_datalog_files(source: str, target: Path) -> None:
             shutil.copy2(file, dest_file)
             print(f'Copied {file} -> {dest_file}')
         copied += 1
+        existing_names.add(dest_name)
 
     print(f'Done. Copied {copied} file(s), skipped {skipped} existing file(s).')
 
