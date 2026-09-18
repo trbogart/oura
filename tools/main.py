@@ -1,9 +1,11 @@
 import argparse
+import gzip
 import shutil
 from pathlib import Path
 from typing import Iterator, List
 
-SOURCE_DIR = r'C:\Users\trbog\Dropbox\Documents\OSCAR_Data\Profiles\**\Backup\DATALOG'
+#SOURCE_DIR = r'C:\Users\trbog\Dropbox\Documents\OSCAR_Data\Profiles\**\Backup\DATALOG'
+SOURCE_DIR = r'C:\Users\trbog\Dropbox\Documents\OSCAR20_Data\Profiles\**\Backup\DATALOG'
 TARGET_DIR = r'C:\Users\trbog\Dropbox\Documents\Health & Fitness\Sleep\DATALOG'
 
 WILDCARD_CHARS = set('*?[')
@@ -20,6 +22,8 @@ def parse_args():
     parser.add_argument('-t', '--target', default=TARGET_DIR, type=Path,
                          help=f'Target directory under which date subfolders are created '
                               f'(default: {TARGET_DIR})')
+    parser.add_argument('--delete-target-gz', action='store_true',
+                         help='Delete any .edf.gz files already present in the target directory')
     return parser.parse_args()
 
 
@@ -36,11 +40,16 @@ def resolve_source_roots(source: str) -> List[Path]:
     return [Path(source)]
 
 
+def is_edf_file(file: Path) -> bool:
+    name = file.name.lower()
+    return name.endswith('.edf') or name.endswith('.edf.gz')
+
+
 def iter_source_files(source: str) -> Iterator[Path]:
     for root in resolve_source_roots(source):
         if root.is_dir():
-            yield from (f for f in root.rglob('*') if f.is_file())
-        elif root.is_file():
+            yield from (f for f in root.rglob('*') if f.is_file() and is_edf_file(f))
+        elif root.is_file() and is_edf_file(root):
             yield root
 
 
@@ -49,25 +58,46 @@ def copy_datalog_files(source: str, target: Path) -> None:
     skipped = 0
 
     for file in sorted(iter_source_files(source)):
-        date = file.name[:8]
+        is_gz = file.name.lower().endswith('.edf.gz')
+        dest_name = file.name[:-len('.gz')] if is_gz else file.name
+        date = dest_name[:8]
         dest_dir = target / date
-        dest_file = dest_dir / file.name
+        dest_file = dest_dir / dest_name
 
         if dest_file.exists():
             skipped += 1
             continue
 
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(file, dest_file)
+        if is_gz:
+            with gzip.open(file, 'rb') as src_f, open(dest_file, 'wb') as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+            shutil.copystat(file, dest_file)
+            print(f'Unzipped {file} -> {dest_file}')
+        else:
+            shutil.copy2(file, dest_file)
+            print(f'Copied {file} -> {dest_file}')
         copied += 1
-        print(f'Copied {file} -> {dest_file}')
 
     print(f'Done. Copied {copied} file(s), skipped {skipped} existing file(s).')
+
+
+def delete_target_gz_files(target: Path) -> int:
+    deleted = 0
+    for gz_file in target.rglob('*.edf.gz'):
+        gz_file.unlink()
+        deleted += 1
+        print(f'Deleted {gz_file}')
+    return deleted
 
 
 def main():
     args = parse_args()
     copy_datalog_files(args.source, args.target)
+
+    if args.delete_target_gz:
+        deleted = delete_target_gz_files(args.target)
+        print(f'Deleted {deleted} existing .edf.gz file(s) from target.')
 
 
 if __name__ == '__main__':
