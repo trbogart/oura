@@ -18,6 +18,6 @@ Note that profile and "Backup" are dropped in destination path.
 
 Never modify source data from OSCAR.
 
-May override existing files (change from earlier version).
+Overwrite existing files if updated more recently.
 
 Use modern path handling.
