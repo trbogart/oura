@@ -17,7 +17,7 @@ def parse_args():
     parser.add_argument('-t', '--target', default=TARGET_DIR, type=Path,
                         help=f'Root backup directory (default: {TARGET_DIR})')
     parser.add_argument('-p', '--profile',
-                        help='Profile to copy, e.g. thorongil (default: all profiles)')
+                        help='Profile name to copy (default: all profiles)')
     parser.add_argument('-m', '--machine',
                         help='Machine to copy, e.g. ResMed_23253788055 (default: all machines)')
     return parser.parse_args()
@@ -38,9 +38,10 @@ def needs_copy(src: Path, dest: Path) -> bool:
     return not dest.exists() or src.stat().st_mtime > dest.stat().st_mtime
 
 
-def copy_backup(backup_dir: Path, dest_root: Path) -> Tuple[int, int]:
-    """Mirror backup_dir into dest_root, uncompressing .gz files. Returns (copied, skipped)."""
+def copy_backup(backup_dir: Path, dest_root: Path) -> Tuple[int, int, int]:
+    """Mirror backup_dir into dest_root, uncompressing .gz files. Returns (copied, uncompressed, skipped)."""
     copied = 0
+    uncompressed = 0
     skipped = 0
 
     for file in sorted(f for f in backup_dir.rglob('*') if f.is_file()):
@@ -60,6 +61,7 @@ def copy_backup(backup_dir: Path, dest_root: Path) -> Tuple[int, int]:
         action = 'Updated' if dest.exists() else ('Unzipped' if gz else 'Copied')
         dest.parent.mkdir(parents=True, exist_ok=True)
         if gz:
+            uncompressed += 1
             with gzip.open(file, 'rb') as src_f, open(dest, 'wb') as dst_f:
                 shutil.copyfileobj(src_f, dst_f)
             shutil.copystat(file, dest)
@@ -68,7 +70,7 @@ def copy_backup(backup_dir: Path, dest_root: Path) -> Tuple[int, int]:
         print(f'{action} {file} -> {dest}')
         copied += 1
 
-    return copied, skipped
+    return copied, uncompressed, skipped
 
 
 def main():
@@ -79,8 +81,8 @@ def main():
 
     for machine, backup_dir in iter_backup_dirs(args.source, args.profile, args.machine):
         found = True
-        copied, skipped = copy_backup(backup_dir, args.target / machine)
-        print(f'{machine}: copied {copied} file(s), skipped {skipped} unchanged file(s).')
+        copied, uncompressed, skipped = copy_backup(backup_dir, args.target / machine)
+        print(f'{machine}: copied {copied} file(s) ({uncompressed} compressed), skipped {skipped} unchanged file(s).')
         total_copied += copied
         total_skipped += skipped
 
