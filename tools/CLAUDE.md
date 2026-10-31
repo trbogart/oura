@@ -1,13 +1,23 @@
-Script to copy data files from SOURCE_DIR to TARGET_DIR/<date>,
-where <date> is in first 8 characters in file name.
+Script to copy CPAP data files from an OSCAR backup.
 
-For example, "C:\Users\trbog\Dropbox\Documents\OSCAR_Data\Profiles\trbogart\ResMed_23183037046\Backup\DATALOG\2019\20190403*" 
-  to "C:\Users\trbog\Dropbox\Documents\Health &Fitness\Sleep\DATALOG\20190403."
+Recursively copy <source_dir>/Profiles/<profile>/<machine>/Backup to 
+<target_dir>/<machine>, creating directories and uncompressing as needed.
 
-Support Ant-style wildcards in source directory.
+Args:
+- source_dir - root OSCAR data directory, default is C:\Users\trbog\Dropbox\Documents\OSCAR20_Data
+- target_dir - root backup directory, default is C:\Users\trbog\Dropbox\Documents\Sleep
+- profile - profile to copy (e.g. thorongil), default is to copy all profiles
+- machine - machine to copy (e.g. ResMed_23253788055), default is to copy all machines
 
-Do not override existing files.
+For example
+`C:\Users\trbog\Dropbox\Documents\OSCAR20_Data\Profiles\thorongil\ResMed_23253788055\Backup\STR_Backup\STR-20251218.edf.gz`
+should get uncompressed to
+`C:\Users\trbog\Dropbox\Documents\Sleep\ResMed_23253788055\STR_Backup\STR-20251218.edf`
 
-Add arguments to override default source and destination.
+Note that profile and "Backup" are dropped in destination path.
+
+Never modify source data from OSCAR.
+
+May override existing files (change from earlier version).
 
 Use modern path handling.

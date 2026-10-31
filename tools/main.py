@@ -2,111 +2,94 @@ import argparse
 import gzip
 import shutil
 from pathlib import Path
-from typing import Iterator, List
+from typing import Iterator, Optional, Tuple
 
-#SOURCE_DIR = r'C:\Users\trbog\Dropbox\Documents\OSCAR_Data\Profiles\**\Backup\DATALOG'
-SOURCE_DIR = r'C:\Users\trbog\Dropbox\Documents\OSCAR20_Data\Profiles\**\Backup\DATALOG'
-TARGET_DIR = r'C:\Users\trbog\Dropbox\Documents\Health & Fitness\Sleep\DATALOG'
-
-WILDCARD_CHARS = set('*?[')
+SOURCE_DIR = Path(r'C:\Users\trbog\Dropbox\Documents\OSCAR20_Data')
+TARGET_DIR = Path(r'C:\Users\trbog\Dropbox\Documents\Sleep')
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description='Copy DATALOG files into date-named subfolders, keyed by the '
-                     'first 8 characters of each file name (YYYYMMDD). The source may '
-                     'contain Ant-style wildcards (*, ?, **).')
-    parser.add_argument('-s', '--source', default=SOURCE_DIR,
-                         help=f'Source directory or wildcard pattern to search recursively '
-                              f'(default: {SOURCE_DIR})')
+        description='Copy OSCAR machine backups from <source>/Profiles/<profile>/<machine>/Backup '
+                    'to <target>/<machine>, uncompressing .gz files.')
+    parser.add_argument('-s', '--source', default=SOURCE_DIR, type=Path,
+                        help=f'Root OSCAR data directory (default: {SOURCE_DIR})')
     parser.add_argument('-t', '--target', default=TARGET_DIR, type=Path,
-                         help=f'Target directory under which date subfolders are created '
-                              f'(default: {TARGET_DIR})')
-    parser.add_argument('--delete-target-gz', action='store_true',
-                         help='Delete any .edf.gz files already present in the target directory')
+                        help=f'Root backup directory (default: {TARGET_DIR})')
+    parser.add_argument('-p', '--profile',
+                        help='Profile to copy, e.g. thorongil (default: all profiles)')
+    parser.add_argument('-m', '--machine',
+                        help='Machine to copy, e.g. ResMed_23253788055 (default: all machines)')
     return parser.parse_args()
 
 
-def resolve_source_roots(source: str) -> List[Path]:
-    """Expand a plain path or an Ant-style wildcard pattern (*, ?, **) into concrete paths."""
-    parts = Path(source).parts
-
-    for i, part in enumerate(parts):
-        if any(ch in part for ch in WILDCARD_CHARS):
-            base = Path(*parts[:i]) if i else Path('.')
-            pattern = '/'.join(parts[i:])
-            return sorted(base.glob(pattern))
-
-    return [Path(source)]
+def iter_backup_dirs(source: Path, profile: Optional[str], machine: Optional[str]) -> Iterator[Tuple[str, Path]]:
+    """Yield (machine name, Backup dir) for each matching profile/machine."""
+    for backup_dir in sorted((source / 'Profiles').glob(f'{profile or "*"}/{machine or "*"}/Backup')):
+        if backup_dir.is_dir():
+            yield backup_dir.parent.name, backup_dir
 
 
-def is_edf_file(file: Path) -> bool:
-    name = file.name.lower()
-    return name.endswith('.edf') or name.endswith('.edf.gz')
+def is_gz(file: Path) -> bool:
+    return file.suffix.lower() == '.gz'
 
 
-def iter_source_files(source: str) -> Iterator[Path]:
-    for root in resolve_source_roots(source):
-        if root.is_dir():
-            yield from (f for f in root.rglob('*') if f.is_file() and is_edf_file(f))
-        elif root.is_file() and is_edf_file(root):
-            yield root
+def needs_copy(src: Path, dest: Path) -> bool:
+    return not dest.exists() or src.stat().st_mtime > dest.stat().st_mtime
 
 
-def existing_target_edf_names(target: Path) -> set:
-    """Names of .edf files already present anywhere in the target tree."""
-    if not target.exists():
-        return set()
-    return {f.name for f in target.rglob('*.edf')}
-
-
-def copy_datalog_files(source: str, target: Path) -> None:
+def copy_backup(backup_dir: Path, dest_root: Path) -> Tuple[int, int]:
+    """Mirror backup_dir into dest_root, uncompressing .gz files. Returns (copied, skipped)."""
     copied = 0
     skipped = 0
-    existing_names = existing_target_edf_names(target)
 
-    for file in sorted(iter_source_files(source)):
-        is_gz = file.name.lower().endswith('.edf.gz')
-        dest_name = file.name[:-len('.gz')] if is_gz else file.name
-        date = dest_name[:8]
-        dest_dir = target / date
-        dest_file = dest_dir / dest_name
+    for file in sorted(f for f in backup_dir.rglob('*') if f.is_file()):
+        rel = file.relative_to(backup_dir)
+        gz = is_gz(file)
+        if gz:
+            # Prefer an uncompressed copy if OSCAR also kept one.
+            if file.with_suffix('').exists():
+                continue
+            rel = rel.with_suffix('')
+        dest = dest_root / rel
 
-        if dest_name in existing_names or dest_file.exists():
+        if not needs_copy(file, dest):
             skipped += 1
             continue
 
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        if is_gz:
-            with gzip.open(file, 'rb') as src_f, open(dest_file, 'wb') as dst_f:
+        action = 'Updated' if dest.exists() else ('Unzipped' if gz else 'Copied')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if gz:
+            with gzip.open(file, 'rb') as src_f, open(dest, 'wb') as dst_f:
                 shutil.copyfileobj(src_f, dst_f)
-            shutil.copystat(file, dest_file)
-            print(f'Unzipped {file} -> {dest_file}')
+            shutil.copystat(file, dest)
         else:
-            shutil.copy2(file, dest_file)
-            print(f'Copied {file} -> {dest_file}')
+            shutil.copy2(file, dest)
+        print(f'{action} {file} -> {dest}')
         copied += 1
-        existing_names.add(dest_name)
 
-    print(f'Done. Copied {copied} file(s), skipped {skipped} existing file(s).')
-
-
-def delete_target_gz_files(target: Path) -> int:
-    deleted = 0
-    for gz_file in target.rglob('*.edf.gz'):
-        gz_file.unlink()
-        deleted += 1
-        print(f'Deleted {gz_file}')
-    return deleted
+    return copied, skipped
 
 
 def main():
     args = parse_args()
-    copy_datalog_files(args.source, args.target)
+    total_copied = 0
+    total_skipped = 0
+    found = False
 
-    if args.delete_target_gz:
-        deleted = delete_target_gz_files(args.target)
-        print(f'Deleted {deleted} existing .edf.gz file(s) from target.')
+    for machine, backup_dir in iter_backup_dirs(args.source, args.profile, args.machine):
+        found = True
+        copied, skipped = copy_backup(backup_dir, args.target / machine)
+        print(f'{machine}: copied {copied} file(s), skipped {skipped} unchanged file(s).')
+        total_copied += copied
+        total_skipped += skipped
+
+    if not found:
+        print(f'Warning: no Backup directories found under {args.source / "Profiles"} '
+              f'for profile={args.profile or "*"}, machine={args.machine or "*"}.')
+        return
+
+    print(f'Done. Copied {total_copied} file(s), skipped {total_skipped} unchanged file(s).')
 
 
 if __name__ == '__main__':
