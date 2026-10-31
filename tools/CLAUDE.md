@@ -27,3 +27,10 @@ Use modern path handling.
 # copy_somnotrace
 
 Recursively copy new or updated files from SOMNOTRACE_DATA_DIR (or source arg) to SOMNOTRACE_TARGET_DIR (or target arg).
+
+OXIMETRY/*.bin files are converted from the Viatom/Wellue binary format to the csv format
+
+Example headers: Time	SpO2(%)	Pulse Rate(bpm)	Motion	SpO2 Reminder	PR Reminder
+
+The bin file is still copied. The csv file will be created if it doesn't exist or is outdated.
+
