@@ -1,11 +1,13 @@
+# copy_datalog
+
 Script to copy CPAP data files from an OSCAR backup.
 
 Recursively copy <source_dir>/Profiles/<profile>/<machine>/Backup to 
 <target_dir>/<machine>, creating directories and uncompressing as needed.
 
 Args:
-- source_dir - root OSCAR data directory, default is C:\Users\trbog\Dropbox\Documents\OSCAR20_Data
-- target_dir - root backup directory, default is C:\Users\trbog\Dropbox\Documents\Sleep
+- source_dir - root OSCAR data directory, default is OSCAR_DATA_DIR environment variable (may set in .env)
+- target_dir - root backup directory, default is TARGET_DIR environment variable (may set in .env)
 - profile - profile to copy (e.g. thorongil), default is to copy all profiles
 - machine - machine to copy (e.g. ResMed_23253788055), default is to copy all machines
 
@@ -21,3 +23,7 @@ Never modify source data from OSCAR.
 Overwrite existing files if updated more recently.
 
 Use modern path handling.
+
+# copy_somnostage (TODO - ignore following for now)
+
+Copy files from source file ()

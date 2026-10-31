@@ -1,26 +1,44 @@
 import argparse
 import gzip
+import os
 import shutil
 from pathlib import Path
 from typing import Iterator, Optional, Tuple
 
-SOURCE_DIR = Path(r'C:\Users\trbog\Dropbox\Documents\OSCAR20_Data')
-TARGET_DIR = Path(r'C:\Users\trbog\Dropbox\Documents\Sleep')
+try:
+    from dotenv import load_dotenv
+except ImportError:  # python-dotenv is optional; real environment variables still work
+    load_dotenv = None
+
+
+def env_path(name: str) -> Optional[Path]:
+    value = os.environ.get(name)
+    return Path(value) if value else None
 
 
 def parse_args():
+    if load_dotenv:
+        load_dotenv(Path(__file__).with_name('.env'))
+    source_default = env_path('OSCAR_DATA_DIR')
+    target_default = env_path('TARGET_DIR')
+
     parser = argparse.ArgumentParser(
         description='Copy OSCAR machine backups from <source>/Profiles/<profile>/<machine>/Backup '
                     'to <target>/<machine>, uncompressing .gz files.')
-    parser.add_argument('-s', '--source', default=SOURCE_DIR, type=Path,
-                        help=f'Root OSCAR data directory (default: {SOURCE_DIR})')
-    parser.add_argument('-t', '--target', default=TARGET_DIR, type=Path,
-                        help=f'Root backup directory (default: {TARGET_DIR})')
+    parser.add_argument('-s', '--source', default=source_default, type=Path,
+                        help=f'Root OSCAR data directory (default: $OSCAR_DATA_DIR = {source_default})')
+    parser.add_argument('-t', '--target', default=target_default, type=Path,
+                        help=f'Root backup directory (default: $TARGET_DIR = {target_default})')
     parser.add_argument('-p', '--profile',
                         help='Profile name to copy (default: all profiles)')
     parser.add_argument('-m', '--machine',
                         help='Machine to copy, e.g. ResMed_23253788055 (default: all machines)')
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.source is None:
+        parser.error('no source directory: pass --source or set OSCAR_DATA_DIR (environment or .env)')
+    if args.target is None:
+        parser.error('no target directory: pass --target or set TARGET_DIR (environment or .env)')
+    return args
 
 
 def iter_backup_dirs(source: Path, profile: Optional[str], machine: Optional[str]) -> Iterator[Tuple[str, Path]]:
