@@ -28,7 +28,7 @@ def parse_args():
     parser.add_argument('-s', '--source', default=source_default, type=Path,
                         help=f'Root OSCAR data directory (default: $OSCAR_DATA_DIR = {source_default})')
     parser.add_argument('-t', '--target', default=target_default, type=Path,
-                        help=f'Root backup directory (default: $TARGET_DIR = {target_default})')
+                        help=f'Root backup directory (default: $OSCAR_TARGET_DIR ={target_default})')
     parser.add_argument('-p', '--profile',
                         help='Profile name to copy (default: all profiles)')
     parser.add_argument('-m', '--machine',
