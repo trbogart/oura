@@ -20,7 +20,7 @@ def parse_args():
     if load_dotenv:
         load_dotenv(Path(__file__).with_name('.env'))
     source_default = env_path('OSCAR_DATA_DIR')
-    target_default = env_path('TARGET_DIR')
+    target_default = env_path('OSCAR_TARGET_DIR')
 
     parser = argparse.ArgumentParser(
         description='Copy OSCAR machine backups from <source>/Profiles/<profile>/<machine>/Backup '
@@ -37,7 +37,7 @@ def parse_args():
     if args.source is None:
         parser.error('no source directory: pass --source or set OSCAR_DATA_DIR (environment or .env)')
     if args.target is None:
-        parser.error('no target directory: pass --target or set TARGET_DIR (environment or .env)')
+        parser.error('no target directory: pass --target or set OSCAR_TARGET_DIR (environment or .env)')
     return args
 
 
