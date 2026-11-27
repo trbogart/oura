@@ -5,8 +5,9 @@ Scripts for backing up sleep data into a single folder (for example, one synced 
 - **`copy_oscar.py`** copies CPAP data from OSCAR's backups and uncompresses it.
 - **`copy_somnotrace.py`** copies SomnoTrace data and converts Viatom/Wellue oximetry
   recordings to CSV.
+- **`import_oscar.py`** starts OSCAR to import the latest SomnoTrace data.
 
-Both scripts only copy files that are new or have changed since the last run, so they are
+The copy scripts only copy files that are new or have changed since the last run, so they are
 safe to run repeatedly. They never modify or delete anything in the source folders.
 
 ## Requirements
@@ -22,6 +23,7 @@ Default folders come from environment variables. The easiest way to set them is 
 file next to the scripts (it is git-ignored, since the paths are machine-specific):
 
 ```ini
+OSCAR_PROGRAM=C:\Program Files\OSCAR\OSCAR.exe
 OSCAR_DATA_DIR=C:\Users\me\Documents\OSCAR_Data
 OSCAR_TARGET_DIR=C:\Users\me\Dropbox\Sleep
 
@@ -99,3 +101,26 @@ are little-endian.
 | Header | 10 bytes | `01 03 00 00 00 00 00 00 04 00` in every file seen so far |
 | Records | 3 bytes each, one per second | SpO2 (%), pulse rate (bpm), motion. `0xFF` means no reading |
 | Trailer | 48 bytes | u32 checksum, magic `48 12 5A DA`, u32 start time (local time as seconds since 1970), u32 record count, then summary statistics |
+
+## import_oscar.py
+
+Starts OSCAR and has it import directly from the SomnoTrace data folder:
+
+```
+OSCAR --import ResMed <source>
+      --import Viatom <source>/OXIMETRY/<latest>
+      --import Zeo    <source>/SOMNOSTAGE/<latest>
+```
+
+`<latest>` is the most recent date-named subfolder (for example `202611`), found by sorting
+the names. If a folder has no dated subfolder, that import is left out. The script starts
+OSCAR and exits without waiting for it to close.
+
+```
+python import_oscar.py [-s SOURCE] [-o OSCAR]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `-s`, `--source` | `$SOMNOTRACE_DATA_DIR` | SomnoTrace data folder |
+| `-o`, `--oscar` | `$OSCAR_PROGRAM` | OSCAR program |
