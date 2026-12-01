@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import re
 import secrets
 import webbrowser
 from argparse import ArgumentParser
@@ -25,12 +26,13 @@ default_num_days = 30
 DATE = 'Date'
 READINESS_SCORE = 'Readiness Score'
 SLEEP_SCORE = 'Sleep Score'
-RESTLESS = 'Restless Periods Index'
 RHR = 'Lowest Resting HR'
 AVG_RHR = 'Average Resting HR'
 HRV = 'Average HRV'
 SPO2 = 'SpO2 (%)'
 BDI = 'Breathing Disturbance Index'
+RESTLESS = 'Restless Periods / hr'
+AWAKENINGS = 'Awakenings / hr'
 RESP_RATE = 'Respiratory Rate'
 ACTIVITY_SCORE = 'Activity Score'
 TIME_IN_BED = 'Time in Bed (min)'
@@ -43,7 +45,7 @@ SLEEP_EFFICIENCY = 'Sleep Efficiency (%)'
 TEMP = 'Temperature Deviation'
 
 FIELDNAMES = [
-    DATE, READINESS_SCORE, SLEEP_SCORE, RHR, HRV, SPO2, SLEEP_EFFICIENCY, BDI, RESTLESS,
+    DATE, READINESS_SCORE, SLEEP_SCORE, RHR, HRV, SPO2, SLEEP_EFFICIENCY, BDI, RESTLESS, AWAKENINGS,
     AVG_RHR, RESP_RATE, ACTIVITY_SCORE, TIME_IN_BED, SLEEP_TIME, LATENCY, AWAKE, DEEP_SLEEP, REM_SLEEP, TEMP
 ]
 
@@ -58,6 +60,13 @@ def parse_date(value: str) -> date:
 
 def format_date(d: date) -> str:
     return d.strftime('%m/%d/%Y')
+
+
+def count_awakenings(phases: str | None) -> int | None:
+    """Count runs of awake ('4') epochs, excluding runs at the start or end of the session."""
+    if not phases:
+        return None
+    return sum(1 for m in re.finditer('4+', phases) if m.start() > 0 and m.end() < len(phases))
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
@@ -238,14 +247,18 @@ class Exporter:
             act = activity.get(day, {})
 
             sleep_eff = None
-            rpi = None
+            restless_periods = None
+            awakenings = None
             total_sleep = sl.get('total_sleep_duration')
             time_in_bed = sl.get('time_in_bed')
             if isinstance(total_sleep, Number) and isinstance(time_in_bed, Number):
                 sleep_eff = round(100 * total_sleep / time_in_bed, 1)
                 restless_periods = sl.get('restless_periods')
                 if restless_periods is not None:
-                    rpi = round(restless_periods / (time_in_bed / 3600), 2) # periods per hour
+                    restless_periods = round(restless_periods / (time_in_bed / 3600), 2) # periods per hour
+                awakenings = count_awakenings(sl.get('sleep_phase_30_sec'))
+                if awakenings is not None:
+                    awakenings = round(awakenings / (time_in_bed / 3600), 2) # awakenings per hour
 
             if not exclude_empty or r or sc or sl or sp:
                 rows.append({
@@ -260,7 +273,8 @@ class Exporter:
                     BDI: sp.get('breathing_disturbance_index'),
                     AWAKE: duration(sl.get('awake_time')),
                     SLEEP_EFFICIENCY: sleep_eff,
-                    RESTLESS: rpi,
+                    RESTLESS: restless_periods,
+                    AWAKENINGS: awakenings,
                     ACTIVITY_SCORE: act.get('score'),
                     TIME_IN_BED: duration(sl.get('time_in_bed')),
                     SLEEP_TIME: duration(sl.get('total_sleep_duration')),
