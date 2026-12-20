@@ -39,14 +39,6 @@ def parse_args():
     return args
 
 
-def latest_subdir(folder: Path) -> Optional[Path]:
-    """Return the most recent date-named (e.g. YYYYMM or YYYYMMDD) subdirectory of folder, if any."""
-    if not folder.is_dir():
-        return None
-    subdirs = [d for d in folder.iterdir() if d.is_dir() and d.name.isdigit()]
-    return max(subdirs, key=lambda d: d.name, default=None)
-
-
 def oscar_import_command(oscar: Path, source: Path) -> List[str]:
     """Build the OSCAR command line that imports the CPAP, oximetry and sleep stage data."""
     return [str(oscar), '--import', 'ResMed', str(source)]
