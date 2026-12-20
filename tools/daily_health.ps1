@@ -23,8 +23,10 @@ $datalogDir = $PSScriptRoot
 $ouraDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'oura'
 
 $jobs = @(
-    @{ Name = 'OSCAR import';    Dir = $datalogDir; Script = 'import_oscar.py' }
+    @{ Name = 'OSCAR import from AirBridge';    Dir = $datalogDir; Script = 'import_oscar_airbridge.py' }
+    @{ Name = 'OSCAR import from SomnoTrace';    Dir = $datalogDir; Script = 'import_oscar_somnotrace.py' }
     @{ Name = 'Oura export';     Dir = $ouraDir;    Script = 'main.py'; OpenOnExport = (Join-Path $ouraDir 'oura.csv') }
+    @{ Name = 'AirBridge copy'; Dir = $datalogDir; Script = 'copy_airbridge.py' }
     @{ Name = 'SomnoTrace copy'; Dir = $datalogDir; Script = 'copy_somnotrace.py' }
     @{ Name = 'OSCAR copy';      Dir = $datalogDir; Script = 'copy_oscar.py' }
 )
