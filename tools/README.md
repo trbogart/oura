@@ -161,7 +161,8 @@ Runs the daily jobs in this order, each with its default arguments:
 Every script runs with the Python from the `oura` conda environment (`%USERPROFILE%\anaconda3\envs\oura\python.exe`),
 from its own folder so that its `.env` is
 found. If a job fails, the others still run, and the script exits with code 1 at the end. If
-the Oura export writes at least one row, `oura.csv` opens right away.
+the Oura export writes at least one row, the file named in its last
+`Exported <N> total rows to <path>` message opens right away.
 
 `daily_health.cmd` is a double-click launcher for it. When started from File Explorer, the
 window waits for a key press before it closes.

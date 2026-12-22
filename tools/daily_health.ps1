@@ -10,8 +10,9 @@
     own folder so relative paths (.env, oura.csv, token file) resolve correctly.
     A failure in one script does not stop the others.
 
-    If the Oura export writes at least one row, oura.csv is opened right away,
-    without waiting for the remaining jobs.
+    If the Oura export writes at least one row, the file named in its last
+    "Exported <N> total rows to <path>" message is opened right away, without
+    waiting for the remaining jobs.
 
     When launched from File Explorer (double-click on daily_health.cmd, or
     "Run with PowerShell"), the window waits for a key press before closing.
@@ -28,7 +29,7 @@ $jobs = @(
     @{ Name = 'Backup OSCAR'; Dir = $datalogDir; Script = 'copy_oscar.py' }
 
     # Export Oura CSV file and Oura sleep staging
-    @{ Name = 'Oura export'; Dir = $ouraDir; Script = 'main.py'; OpenOnExport = (Join-Path $ouraDir 'oura.csv') }
+    @{ Name = 'Oura export'; Dir = $ouraDir; Script = 'main.py'; OpenOnExport = $true }
 
     # Import enabled sources (AirBridge, SomnoTrace, Oura sleep staging) into OSCAR
     # (must be done after the Oura export)
@@ -72,9 +73,11 @@ if (-not (Test-Path $python)) {
                 Write-Host "$($job.Name) failed (exit code $LASTEXITCODE)" -ForegroundColor Red
                 $failed += $job.Name
             } elseif ($job.OpenOnExport) {
-                $exported = $output | Select-String -Pattern 'Exported (\d+) total rows' | Select-Object -Last 1
+                # Open the file from the last "Exported <N> total rows to <path>" message.
+                # A relative path resolves against $job.Dir, the current location here.
+                $exported = $output | Select-String -Pattern 'Exported (\d+) total rows to (.+)$' | Select-Object -Last 1
                 if ($exported -and [int]$exported.Matches[0].Groups[1].Value -ge 1) {
-                    Invoke-Item $job.OpenOnExport
+                    Invoke-Item -LiteralPath $exported.Matches[0].Groups[2].Value.Trim()
                 }
             }
         } catch {
