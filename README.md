@@ -25,6 +25,17 @@ Exports the following fields to a CSV file:
 Dates are written as mm/dd/yyyy; existing CSV dates may be
 either yyyy-mm-dd or mm/dd/yyyy.
 
+If a sleep staging directory is configured, also writes each sleep session's
+30-second hypnogram (`sleep_phase_30_sec`) as a Zeo-format CSV, which OSCAR can import.
+There is one file per OSCAR (noon-to-noon) day, `<dir>/<YYYYMMDD>.csv`, with one row per
+session in start order. Sessions shorter than 30 minutes are skipped.
+
+Days with no file are written. Existing day files are left alone, except the most recent one,
+which gets any new sessions (such as a nap) added. With `--force`, every day in the date range
+is rewritten, with fetched sessions replacing rows that have the same start time. Staging is
+handled separately from the CSV, so either one can be filled in while the other is already
+up to date.
+
 By default retrieves the last 30 days, ignoring days
 that already have complete data in the CSV.
 
@@ -34,8 +45,9 @@ This behavior can be overridden using
 - `-n` or `--num_days` - set the number of days to include relative to end date (default is 30)
 - `-s` or `--start_date` - sets the start date in yyyy-mm-dd or mm/dd/yyyy format (overrides `--num_days`)
 - `-e` or `--end_date` - sets the inclusive end date in yyyy-mm-dd or mm/dd/yyyy format (default today)
-- `--force` - ignore existing data
-- `--exclude_empty` - skip days with no data
+- `--force` - ignore existing data (CSV and sleep staging days)
+- `--sleep_staging_dir` - base directory for sleep staging files (default `SLEEP_STAGING_DIR` in `.env`)
+- `--exclude_empty` - exclude days with no data in CSV file
 - `--debug` - print the raw sleep API response for the most recent day and exit
 
 ## Instructions

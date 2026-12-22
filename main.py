@@ -1,5 +1,6 @@
 import csv
 import json
+import math
 import os
 import re
 import secrets
@@ -22,6 +23,7 @@ TOKEN_FILE = '.oura_token.json'
 api_max_days = 30
 default_export_file = 'oura.csv'
 default_num_days = 30
+min_staging_minutes = 30  # shorter sleep sessions are not written as sleep staging files
 
 DATE = 'Date'
 READINESS_SCORE = 'Readiness Score'
@@ -69,6 +71,85 @@ def count_awakenings(phases: str | None) -> int | None:
     return sum(1 for m in re.finditer('4+', phases) if m.start() > 0 and m.end() < len(phases))
 
 
+# Oura sleep_phase_30_sec codes (1=deep, 2=light, 3=REM, 4=awake) to Zeo codes (1=wake, 2=REM, 3=light, 4=deep)
+OURA_TO_ZEO = {'1': 4, '2': 3, '3': 2, '4': 1}
+ZEO_WAKE, ZEO_REM, ZEO_LIGHT, ZEO_DEEP = 1, 2, 3, 4
+ZEO_HEADER = ('Start of Night,End of Night,Rise Time,ZQ,Time to Z,Time in Wake,Time in REM,Time in Light,'
+              'Time in Deep,Awakenings,Morning Feel,Detailed Sleep Graph,Sleep Graph')
+
+
+def _half_minutes(epochs: int) -> int:
+    """Convert a count of 30-second epochs to minutes, rounding half up."""
+    return (epochs + 1) // 2
+
+
+def zeo_sleep_staging(session: dict) -> tuple[datetime, str] | None:
+    """Build a Zeo-format CSV row (as imported by OSCAR) from an Oura sleep session.
+
+    Returns the local start time of the session and the row (without header or line ending),
+    or None if the session has no staging data.
+    """
+    phases = session.get('sleep_phase_30_sec')
+    bedtime_start = session.get('bedtime_start')
+    if not phases or not bedtime_start:
+        return None
+
+    detailed = [OURA_TO_ZEO.get(p, 0) for p in phases]
+    start = datetime.fromisoformat(bedtime_start).replace(microsecond=0)
+    end = start + timedelta(seconds=30 * len(detailed))
+    # Times are local wall-clock; take the end offset from bedtime_end in case of a DST change overnight
+    if session.get('bedtime_end') and start.tzinfo:
+        end = end.astimezone(datetime.fromisoformat(session['bedtime_end']).tzinfo)
+    start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+
+    # 5-minute graph: most common stage in each 10-epoch block, ties going to the lowest code
+    graph = []
+    for i in range(0, len(detailed), 10):
+        block = detailed[i:i + 10]
+        graph.append(min(set(block), key=lambda stage: (-block.count(stage), stage)))
+
+    wake, rem, light, deep = (_half_minutes(detailed.count(stage))
+                              for stage in (ZEO_WAKE, ZEO_REM, ZEO_LIGHT, ZEO_DEEP))
+    first_sleep = next((i for i, stage in enumerate(detailed) if stage not in (0, ZEO_WAKE)), None)
+    time_to_z = _half_minutes(first_sleep) if first_sleep is not None else 0
+    awakenings = sum(1 for i, stage in enumerate(detailed)
+                     if i > 0 and stage == ZEO_WAKE and detailed[i - 1] != ZEO_WAKE)
+    zq = (light + 1.5 * rem + 2.5 * deep - 0.5 * wake) / 60 * 8.5 - awakenings / 15 * 8.5
+    zq = max(0, math.floor(zq + 0.5))
+
+    fmt = '%Y-%m-%d %H:%M:%S'
+    fields = [start.strftime(fmt), end.strftime(fmt), end.strftime(fmt), zq, time_to_z, wake, rem, light, deep,
+              awakenings, 0, '"' + ' '.join(map(str, detailed)) + '"', '"' + ' '.join(map(str, graph)) + '"']
+    return start, ','.join(map(str, fields))
+
+
+def oscar_day(start: datetime) -> date:
+    """OSCAR (like ResMed) groups sessions into noon-to-noon days, named by the date at the start."""
+    return (start - timedelta(hours=12)).date()
+
+
+def read_zeo_rows(path: str) -> dict[str, str]:
+    """Read the rows of a Zeo-format CSV, keyed by their Start of Night."""
+    with open(path, 'r', newline='') as f:
+        lines = f.read().splitlines()[1:]
+    return {line.split(',', 1)[0]: line for line in lines if line}
+
+
+def write_zeo_rows(path: str, rows: dict[str, str]):
+    with open(path, 'w', newline='') as f:
+        f.write(ZEO_HEADER + '\n')
+        for key in sorted(rows):
+            f.write(rows[key] + '\n')
+
+
+def date_chunks(start_date: date, end_date: date):
+    """Split an inclusive date range into chunks the API accepts."""
+    while start_date <= end_date:
+        chunk_end = min(end_date, start_date + timedelta(days=api_max_days - 1))
+        yield start_date, chunk_end
+        start_date = chunk_end + timedelta(days=1)
+
+
 class _CallbackHandler(BaseHTTPRequestHandler):
     code = None
 
@@ -96,12 +177,13 @@ class Exporter:
 
     def run(self, export_file: str,
             num_days: int = 0, start_date: date | None = None, end_date: date | None = None,
-            force: bool = False, exclude_empty: bool = False):
+            force: bool = False, exclude_empty: bool = False, sleep_staging_dir: str | None = None):
         if end_date is None:
             end_date = date.today()
+        window_start = start_date or end_date - timedelta(days=max(1, num_days) - 1)
 
         if start_date is None:
-            last_date = end_date - timedelta(days=max(1, num_days))
+            last_date = window_start - timedelta(days=1)
             if not force and os.path.exists(export_file):
                 with open(export_file, 'r') as f:
                     reader = csv.DictReader(f)
@@ -112,25 +194,28 @@ class Exporter:
                             last_date = day
             start_date = last_date + timedelta(days=1)
 
-        if start_date > end_date:
+        if start_date > end_date and not sleep_staging_dir:
             print("No new data to export.")
             return
 
         token = self._authenticate()
 
+        if start_date <= end_date:
+            self._export_csv(token, export_file, start_date, end_date, exclude_empty)
+        else:
+            print("No new CSV data to export.")
+
+        if sleep_staging_dir:
+            self._export_sleep_staging(token, sleep_staging_dir, window_start, end_date, force)
+
+    def _export_csv(self, token: dict, export_file: str, start_date: date, end_date: date, exclude_empty: bool):
         rows = []
-        while start_date <= end_date:
-            duration = end_date - start_date
-            if duration.days > api_max_days:
-                call_end_date = start_date + timedelta(days=api_max_days - 1)
-            else:
-                call_end_date = end_date
-            batch = self._fetch_data(token, start_date, call_end_date, exclude_empty)
+        for chunk_start, chunk_end in date_chunks(start_date, end_date):
+            batch = self._fetch_data(token, chunk_start, chunk_end, exclude_empty)
             if len(batch) > 1:
-                print(f"Adding {len(batch)} rows between {start_date} and {call_end_date}")
+                print(f"Adding {len(batch)} rows between {chunk_start} and {chunk_end}")
             elif len(batch) == 1:
-                print(f'Adding 1 row on {start_date}')
-            start_date = call_end_date + timedelta(days=1)
+                print(f'Adding 1 row on {chunk_start}')
             rows.extend(batch)
         self._write_csv(rows, export_file)
         print(f'Exported {len(rows)} total rows to {export_file}')
@@ -138,6 +223,55 @@ class Exporter:
             print('Latest day:')
             for key, value in rows[-1].items():
                 print(f'  {key}: {value}')
+
+    def _export_sleep_staging(self, token: dict, sleep_staging_dir: str, start_date: date, end_date: date,
+                              force: bool):
+        sessions = []
+        for chunk_start, chunk_end in date_chunks(start_date, end_date):
+            params = {'start_date': chunk_start.isoformat(),
+                      'end_date': (chunk_end + timedelta(days=1)).isoformat()}
+            for s in self._api_get(token, 'sleep', params).get('data', []):
+                if start_date.isoformat() <= s.get('day', '') <= end_date.isoformat() and s.get('type') != 'deleted':
+                    sessions.append(s)
+
+        # Rows grouped by OSCAR (noon-to-noon) day, keyed by Start of Night
+        days: dict[date, dict[str, str]] = {}
+        for s in sessions:
+            if len(s.get('sleep_phase_30_sec') or '') * 30 < min_staging_minutes * 60:
+                continue
+            staging = zeo_sleep_staging(s)
+            if staging is None:
+                continue
+            start, row = staging
+            days.setdefault(oscar_day(start), {})[row.split(',', 1)[0]] = row
+
+        # Existing days are assumed complete, except the most recent, which may still gain sessions (e.g. a nap)
+        existing_days = []
+        if os.path.isdir(sleep_staging_dir):
+            for name in os.listdir(sleep_staging_dir):
+                if re.fullmatch(r'\d{8}\.csv', name):
+                    existing_days.append(datetime.strptime(name[:8], '%Y%m%d').date())
+        latest_day = max(existing_days, default=None)
+
+        count = 0
+        for day in sorted(days):
+            path = os.path.join(sleep_staging_dir, day.strftime('%Y%m%d') + '.csv')
+            exists = os.path.exists(path)
+            if exists and not force and day != latest_day:
+                continue
+            rows = read_zeo_rows(path) if exists else {}
+            new_rows = days[day] if force else {k: v for k, v in days[day].items() if k not in rows}
+            if not new_rows:
+                continue
+            os.makedirs(sleep_staging_dir, exist_ok=True)
+            write_zeo_rows(path, rows | new_rows)
+            for key in sorted(new_rows):
+                print(f'Wrote sleep staging for {key} to {path}')
+            count += len(new_rows)
+        if count:
+            print(f'Exported {count} sleep staging sessions to {sleep_staging_dir}')
+        else:
+            print('No new sleep staging data to export.')
 
     def _authenticate(self) -> dict:
         if os.path.exists(TOKEN_FILE):
@@ -332,6 +466,9 @@ if __name__ == '__main__':
                         help='End date in yyyy-mm-dd or mm/dd/yyyy format (inclusive, optional)')
     parser.add_argument('--exclude_empty', action='store_true', help='Exclude empty rows')
     parser.add_argument('--force', action='store_true', help='Replace existing data if present')
+    parser.add_argument('--sleep_staging_dir', default=os.getenv('SLEEP_STAGING_DIR'),
+                        help='Base directory for Zeo-format sleep staging files '
+                             '(default SLEEP_STAGING_DIR from .env; omitted if not set)')
     parser.add_argument('--debug', action='store_true',
                         help='Print raw sleep API response for the most recent day and exit')
     args = parser.parse_args()
@@ -341,4 +478,5 @@ if __name__ == '__main__':
     if args.debug:
         exporter.debug()
     else:
-        exporter.run(args.file, args.num_days, args.start_date, args.end_date, args.force, args.exclude_empty)
+        exporter.run(args.file, args.num_days, args.start_date, args.end_date, args.force, args.exclude_empty,
+                     args.sleep_staging_dir)
