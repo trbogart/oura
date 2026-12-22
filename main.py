@@ -323,10 +323,6 @@ class Exporter:
             rows.extend(batch)
         self._write_csv(rows, export_file)
         print(f'Exported {len(rows)} total rows to {export_file}')
-        if rows:
-            print('Latest day:')
-            for key, value in rows[-1].items():
-                print(f'  {key}: {value}')
 
     def _export_sleep_staging(self, token: dict, sleep_staging_dir: str, start_date: date, end_date: date,
                               force: bool):
