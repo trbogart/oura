@@ -40,6 +40,7 @@ AIRBRIDGE_TARGET_DIR = C:\Users\me\Dropbox\Sleep\AirBridge
 OURA_SLEEP_STAGING_DIR = C:\Users\me\CPAP\Staging
 OURA_SLEEP_STAGING_TO_OSCAR_ENABLED = true
 OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY = 20261219
+OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS = 7
 ```
 
 The `*_ENABLED` variables turn each source on or off in `copy_smb.py` and `import_oscar.py`.
@@ -131,13 +132,15 @@ Starts OSCAR once, with an `--import` for each enabled source:
 | SomnoTrace | `SOMNOTRACE_ENABLED`                  | `--import ResMed <SOMNOTRACE_DATA_DIR>`                                                                        |
 |            |                                       | `--import Viatom <SOMNOTRACE_DATA_DIR>/OXIMETRY/<latest>`                                                      |
 |            |                                       | `--import Zeo <SOMNOTRACE_DATA_DIR>/SOMNOSTAGE/<latest>`                                                       |
-| Oura       | `OURA_SLEEP_STAGING_TO_OSCAR_ENABLED` | `--import Zeo <OURA_SLEEP_STAGING_DIR>/<day>.csv` for each day from `OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY` on |
+| Oura       | `OURA_SLEEP_STAGING_TO_OSCAR_ENABLED` | `--import Zeo <OURA_SLEEP_STAGING_DIR>/<day>.csv` for each day from `OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY` on (at most `OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS`) |
 
 - `<latest>` is the most recent date-named subfolder (for example `202611`), found by sorting
   the names. If a folder has no dated subfolder, that import is left out.
 - The Oura staging files are the Zeo-format `YYYYMMDD.csv` files the Oura export writes to
   `OURA_SLEEP_STAGING_DIR`. To import from another folder, set `OURA_SLEEP_STAGING_TO_OSCAR_DIR`.
-  Without `OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY`, the whole folder is imported
+  If `OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS` is set (a positive whole number), only that many of
+  the most recent day files are imported, after any `OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY` cutoff.
+  Without either setting, the whole folder is imported
   (`--import Zeo <OURA_SLEEP_STAGING_DIR>`). If there are no files to import, that import is left out.
 - If an enabled source is misconfigured (for example, its folder is missing), it is left out,
   the others are still imported, and the script exits with code 1.

@@ -64,28 +64,45 @@ def somnotrace_imports() -> List[str]:
     return imports
 
 
-def oura_staged_files(source: Path, first_day: Optional[str]) -> List[Path]:
-    """Return the YYYYMMDD.csv files in source for first_day or later, oldest first."""
+def oura_staged_files(source: Path, first_day: Optional[str], max_days: Optional[int] = None) -> List[Path]:
+    """Return the YYYYMMDD.csv files in source for first_day or later, oldest first, keeping only the
+    most recent max_days of them if max_days is given."""
     files = [f for f in source.glob('*.csv') if f.is_file() and len(f.stem) == 8 and f.stem.isdigit()]
     if first_day:
         files = [f for f in files if f.stem >= first_day]
-    return sorted(files, key=lambda f: f.stem)
+    files = sorted(files, key=lambda f: f.stem)
+    if max_days is not None:
+        files = files[-max_days:]
+    return files
+
+
+def oura_max_days() -> Optional[int]:
+    """OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS as a positive integer, or None if not set."""
+    name = 'OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS'
+    value = os.environ.get(name, '').strip()
+    if not value:
+        return None
+    if not value.isdigit() or int(value) < 1:
+        raise SourceError(f'{name} must be a positive whole number, not {value!r}')
+    return int(value)
 
 
 def oura_imports() -> List[str]:
-    """Oura sleep stages (Zeo-format CSV files) from the staging folder, from OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY on."""
+    """Oura sleep stages (Zeo-format CSV files) from the staging folder, from OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY on,
+    limited to the most recent OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS days."""
     # The Oura export's OURA_SLEEP_STAGING_DIR, unless OURA_SLEEP_STAGING_TO_OSCAR_DIR overrides it.
     override = 'OURA_SLEEP_STAGING_TO_OSCAR_DIR'
     source = source_dir(override if os.environ.get(override) else 'OURA_SLEEP_STAGING_DIR')
     first_day = os.environ.get('OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY') or None
     if first_day is not None and not (len(first_day) == 8 and first_day.isdigit()):
         raise SourceError(f'OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY must be YYYYMMDD, not {first_day!r}')
-    files = oura_staged_files(source, first_day)
+    max_days = oura_max_days()
+    files = oura_staged_files(source, first_day, max_days)
     if not files:
         since = f' from {first_day} on' if first_day else ''
         print(f'No Oura sleep stage files{since} in {source}; skipping Oura import')
         return []
-    if not first_day:
+    if not first_day and max_days is None:
         return ['--import', 'Zeo', str(source)]
     imports = []
     for f in files:

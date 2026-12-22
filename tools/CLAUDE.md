@@ -41,7 +41,8 @@ The bin file is still copied. The csv file will be created if it doesn't exist o
 
 Start OSCAR once with an --import for each source enabled by AIRBRIDGE_ENABLED, SOMNOTRACE_ENABLED and
 OURA_SLEEP_STAGING_TO_OSCAR_ENABLED. Oura imports the Zeo-format YYYYMMDD.csv files in OURA_SLEEP_STAGING_DIR (or OURA_SLEEP_STAGING_TO_OSCAR_DIR if set), ignoring days
-before OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY if defined.
+before OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY if defined, and only the most recent
+OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS day files if defined.
 
 # Common
 
