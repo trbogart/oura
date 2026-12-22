@@ -1,0 +1,420 @@
+-- OSCAR 2.2.0 daily export for ResMed Air10 / Air11 (CPAP, AutoSet, Bilevel-S, VPAPauto)
+-- One row per OSCAR day (noon to noon). Gaps of up to 7 nights without a qualifying session are
+-- filled with rows holding only the date and zero session counts. Longer gaps are left out.
+WITH RECURSIVE
+-- CPAP sessions with their machine-scored event counts, used only to spot duplicate imports
+cpap_event_counts AS MATERIALIZED (
+  SELECT
+    s.id, s.start_time, s.duration,
+    ROUND(SUM(CASE WHEN LOWER(c.channel_code) = 'obstructive' THEN sc.count ELSE 0 END)) as oa,
+    ROUND(SUM(CASE WHEN LOWER(c.channel_code) = 'apnea' THEN sc.count ELSE 0 END)) as ua,
+    ROUND(SUM(CASE WHEN LOWER(c.channel_code) = 'hypopnea' THEN sc.count ELSE 0 END)) as h,
+    ROUND(SUM(CASE WHEN LOWER(c.channel_code) = 'clearairway' THEN sc.count ELSE 0 END)) as ca,
+    ROUND(SUM(CASE WHEN LOWER(c.channel_code) = 'rera' THEN sc.count ELSE 0 END)) as rera
+  FROM sessions s
+  JOIN machines m ON m.id = s.machine_id
+  LEFT JOIN session_channels sc ON sc.session_id = s.id
+  LEFT JOIN channels c ON sc.channel_id = c.channel_id AND sc.profile_id = c.profile_id
+  WHERE s.enabled = 1
+    AND m.machine_type = 1  -- CPAP
+    -- Same 30 minute minimum as day_sessions, so an excluded session never hides another one
+    AND s.duration >= 1800000
+    AND m.profile_id = #PROFILE_ID
+  GROUP BY s.id, s.start_time, s.duration
+),
+-- Every session (CPAP or oximeter) in the date range, without duplicate imports
+candidate_sessions AS MATERIALIZED (
+  SELECT
+    s.id,
+    s.start_time,
+    s.duration,
+    m.machine_type,
+    COALESCE(m.model, '') as model,
+    date((s.start_time / 1000) - 43200, 'unixepoch', 'localtime') as oscar_date
+  FROM sessions s
+  JOIN machines m ON m.id = s.machine_id
+  WHERE m.profile_id = #PROFILE_ID
+    AND m.machine_type IN (1, 2)  -- CPAP, oximeter
+    AND s.enabled = 1
+    -- Exclude sessions shorter than 30 minutes (30 min * 60 sec * 1000 ms = 1,800,000 ms)
+    AND s.duration >= 1800000
+    AND date((s.start_time / 1000) - 43200, 'unixepoch', 'localtime') BETWEEN #START_DATE AND #END_DATE
+    -- Exclude duplicate imports of a CPAP session (time zone or clock correction differences).
+    -- A duplicate starts within 61 minutes of the original (1 hour plus rounding), has the same
+    -- length to within 5 seconds, and has identical event counts. The earlier copy is kept.
+    AND NOT EXISTS (
+      SELECT 1
+      FROM cpap_event_counts cur
+      JOIN cpap_event_counts other
+        ON other.start_time BETWEEN cur.start_time - 3660000 AND cur.start_time
+       AND (other.start_time < cur.start_time OR other.id < cur.id)
+       AND ABS(other.duration - cur.duration) <= 5000
+       AND other.oa = cur.oa AND other.ua = cur.ua AND other.h = cur.h
+       AND other.ca = cur.ca AND other.rera = cur.rera
+      WHERE cur.id = s.id
+    )
+),
+-- OSCAR shows only one CPAP machine per day. If a night has sessions from two CPAP models, use
+-- the one that scored the most events, then the one with the most hours.
+night_models AS (
+  SELECT
+    cs.oscar_date, cs.model,
+    ROW_NUMBER() OVER (
+      PARTITION BY cs.oscar_date
+      ORDER BY SUM(c.oa + c.ua + c.h + c.ca + c.rera) DESC, SUM(cs.duration) DESC, cs.model
+    ) as rn
+  FROM candidate_sessions cs
+  JOIN cpap_event_counts c ON c.id = cs.id
+  GROUP BY cs.oscar_date, cs.model
+),
+day_sessions AS MATERIALIZED (
+  SELECT cs.id, cs.start_time, cs.duration, cs.machine_type, cs.oscar_date
+  FROM candidate_sessions cs
+  LEFT JOIN night_models nm ON nm.oscar_date = cs.oscar_date AND nm.model = cs.model AND nm.rn = 1
+  WHERE cs.machine_type = 2 OR nm.rn = 1
+),
+-- Hours come from the sessions themselves, so summary-only nights (no detailed data) have them too
+session_days AS MATERIALIZED (
+  SELECT
+    oscar_date,
+    SUM(machine_type = 1) as cpap_sessions,
+    SUM(CASE WHEN machine_type = 1 THEN duration ELSE 0 END) / 3600000.0 as mask_on_hours
+  FROM day_sessions
+  GROUP BY oscar_date
+),
+channel_rows AS MATERIALIZED (
+  SELECT
+    d.oscar_date, d.id as session_id, d.duration,
+    sc.id as sc_id, sc.channel_id, sc.count, sc.sum, sc.gain,
+    LOWER(c.channel_code) as code,
+    -- Statistics are only meaningful when the channel recorded something
+    CASE WHEN sc.count > 0 THEN sc.wavg END as wavg,
+    CASE WHEN sc.count > 0 THEN sc.min END as min,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'ipap' AND sc.count > 0 THEN 1 ELSE 0 END)
+      OVER (PARTITION BY d.id) as has_ipap
+  FROM day_sessions d
+  JOIN session_channels sc ON sc.session_id = d.id
+  JOIN channels c ON c.channel_id = sc.channel_id AND c.profile_id = sc.profile_id
+  WHERE LOWER(c.channel_code) IN (
+    'obstructive', 'clearairway', 'hypopnea', 'apnea', 'rera',
+    'userflag1', 'userflag2', 'pulsechange', 'spo2drop', 'o2drop',
+    'steadybreathing', 'steadybreathingspan',
+    'pressure', 'ipap', 'epap', 'leak', 'flg', 'snore',
+    'minutevent', 'tidalvolume', 'resprate', 'ti', 'te',
+    'rmvent_spontcyc', 'rmvent_sponttrig',
+    'spo2', 'pulse'
+  )
+),
+-- One Pressure/IPAP series per session. Air10/11 record IPAP in the Pressure channel in
+-- bilevel modes; a separate IPAP channel is used instead if the session has one.
+chans AS MATERIALIZED (
+  SELECT
+    oscar_date, session_id, duration, sc_id, channel_id, count, sum, gain, wavg, min,
+    CASE WHEN code = 'ipap' THEN 'pressure' ELSE code END as code
+  FROM channel_rows
+  WHERE code NOT IN ('pressure', 'ipap')
+     OR code = CASE WHEN has_ipap = 1 THEN 'ipap' ELSE 'pressure' END
+),
+daily AS MATERIALIZED (
+  SELECT
+    oscar_date,
+    -- 1 when the day has detailed CPAP data, not just summary data
+    MAX(code = 'pressure' AND wavg IS NOT NULL) as has_detail,
+    SUM(code = 'spo2' AND count > 0) as oxi_sessions,
+    -- Event counts (from enabled sessions >= 30 mins only). Rounded after summing because
+    -- OSCAR 2.2.0 keeps fractional estimates for summary-only sessions.
+    CAST(ROUND(SUM(CASE WHEN code = 'obstructive' THEN count ELSE 0 END)) AS INTEGER) as oa_count,
+    CAST(ROUND(SUM(CASE WHEN code = 'apnea' THEN count ELSE 0 END)) AS INTEGER) as ua_count,
+    CAST(ROUND(SUM(CASE WHEN code = 'hypopnea' THEN count ELSE 0 END)) AS INTEGER) as h_count,
+    CAST(ROUND(SUM(CASE WHEN code = 'clearairway' THEN count ELSE 0 END)) AS INTEGER) as ca_count,
+    CAST(ROUND(SUM(CASE WHEN code = 'rera' THEN count ELSE 0 END)) AS INTEGER) as rera_count,
+    CAST(ROUND(SUM(CASE WHEN code = 'userflag1' THEN count ELSE 0 END)) AS INTEGER) as uf1_count,
+    CAST(ROUND(SUM(CASE WHEN code = 'userflag2' THEN count ELSE 0 END)) AS INTEGER) as uf2_count,
+    CAST(ROUND(SUM(CASE WHEN code = 'pulsechange' THEN count ELSE 0 END)) AS INTEGER) as pc_count,
+    CAST(ROUND(SUM(CASE WHEN code IN ('spo2drop', 'o2drop') THEN count ELSE 0 END)) AS INTEGER) as sd_count,
+    -- An event's value is its length in seconds, so sum = total seconds.
+    -- Same events as "Total time in apnea" on OSCAR's Daily page (OA + UA + H + CA).
+    SUM(CASE WHEN code IN ('obstructive', 'apnea', 'hypopnea', 'clearairway') THEN sum ELSE 0 END) as apnea_seconds,
+    -- Steady Breathing: flagged seconds / seconds in sessions where OSCAR calculated it
+    SUM(CASE WHEN code = 'steadybreathingspan' THEN sum ELSE 0 END) as steady_seconds,
+    SUM(CASE WHEN code = 'steadybreathing' THEN duration END) / 1000.0 as steady_total_seconds,
+    -- Averages, weighted by session duration
+    SUM(CASE WHEN code = 'pressure' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'pressure' AND wavg IS NOT NULL THEN duration END), 0) as pressure_avg,
+    SUM(CASE WHEN code = 'epap' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'epap' AND wavg IS NOT NULL THEN duration END), 0) as epap_avg,
+    SUM(CASE WHEN code = 'leak' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'leak' AND wavg IS NOT NULL THEN duration END), 0) as leak_avg,
+    SUM(CASE WHEN code = 'flg' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'flg' AND wavg IS NOT NULL THEN duration END), 0) as fl_avg,
+    SUM(CASE WHEN code = 'snore' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'snore' AND wavg IS NOT NULL THEN duration END), 0) as snore_avg,
+    SUM(CASE WHEN code = 'rmvent_spontcyc' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'rmvent_spontcyc' AND wavg IS NOT NULL THEN duration END), 0) as spontcyc_avg,
+    SUM(CASE WHEN code = 'rmvent_sponttrig' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'rmvent_sponttrig' AND wavg IS NOT NULL THEN duration END), 0) as sponttrig_avg,
+    SUM(CASE WHEN code = 'spo2' THEN wavg * duration END)
+      / NULLIF(SUM(CASE WHEN code = 'spo2' AND wavg IS NOT NULL THEN duration END), 0) as spo2_avg,
+    -- Minimums
+    MIN(CASE WHEN code = 'pressure' THEN min END) as pressure_min,
+    MIN(CASE WHEN code = 'epap' THEN min END) as epap_min,
+    MIN(CASE WHEN code = 'rmvent_spontcyc' THEN min END) as spontcyc_min,
+    MIN(CASE WHEN code = 'rmvent_sponttrig' THEN min END) as sponttrig_min,
+    MIN(CASE WHEN code = 'pulse' AND min > 0 THEN min END) as pulse_min,
+    MIN(CASE WHEN code = 'spo2' AND min > 0 THEN min END) as spo2_min
+  FROM chans
+  GROUP BY oscar_date
+),
+-- Seconds spent at each value, pooled over the day's sessions.
+-- Despite its name, time_ms holds seconds for event-type lists (event_type 1: all ResMed
+-- trend and oximetry data) and milliseconds for waveform-type lists (event_type 0: some
+-- other oximeters).
+histogram AS MATERIALIZED (
+  SELECT
+    x.oscar_date, x.code,
+    ROUND(v.value * x.gain, 4) as value,
+    SUM(CASE WHEN x.list_type = 0 THEN v.time_ms / 1000.0 ELSE v.time_ms END) as seconds
+  FROM (
+    SELECT ch.*,
+      (SELECT MIN(el.event_type) FROM event_lists el
+       WHERE el.session_id = ch.session_id AND el.channel_id = ch.channel_id) as list_type
+    FROM chans ch
+    WHERE ch.code IN ('pressure', 'epap', 'leak', 'flg', 'minutevent', 'tidalvolume',
+                      'resprate', 'ti', 'te', 'rmvent_spontcyc', 'rmvent_sponttrig', 'spo2', 'pulse')
+  ) x
+  JOIN session_channel_values v ON v.session_channel_id = x.sc_id
+  GROUP BY x.oscar_date, x.code, ROUND(v.value * x.gain, 4)
+),
+cumulative AS (
+  SELECT
+    oscar_date, code, value, seconds,
+    SUM(seconds) OVER (PARTITION BY oscar_date, code ORDER BY value) as cum_seconds,
+    SUM(seconds) OVER (PARTITION BY oscar_date, code) as total_seconds
+  FROM histogram
+),
+-- Time-weighted percentiles, the way OSCAR's Daily page calculates them
+percentiles AS (
+  SELECT
+    oscar_date, code,
+    MIN(CASE WHEN cum_seconds > total_seconds * 0.50 THEN value END) as med,
+    MIN(CASE WHEN cum_seconds > total_seconds * 0.95 THEN value END) as p95,
+    MIN(CASE WHEN cum_seconds > total_seconds * 0.995 THEN value END) as p995,
+    SUM(CASE WHEN value > 0 THEN seconds ELSE 0 END) as seconds_read,
+    SUM(CASE WHEN value > 0 AND value < 90 THEN seconds ELSE 0 END) as seconds_below_90,
+    SUM(CASE WHEN value > 0 AND value < 94 THEN seconds ELSE 0 END) as seconds_below_94
+  FROM cumulative
+  GROUP BY oscar_date, code
+),
+pct AS MATERIALIZED (
+  SELECT
+    oscar_date,
+    MAX(CASE WHEN code = 'pressure' THEN med END) as pressure_med,
+    MAX(CASE WHEN code = 'pressure' THEN p95 END) as pressure_95th,
+    MAX(CASE WHEN code = 'epap' THEN med END) as epap_med,
+    MAX(CASE WHEN code = 'epap' THEN p95 END) as epap_95th,
+    MAX(CASE WHEN code = 'minutevent' THEN med END) as mv_med,
+    MAX(CASE WHEN code = 'minutevent' THEN p95 END) as mv_95th,
+    MAX(CASE WHEN code = 'minutevent' THEN p995 END) as mv_995th,
+    MAX(CASE WHEN code = 'tidalvolume' THEN med END) as tv_med,
+    MAX(CASE WHEN code = 'tidalvolume' THEN p95 END) as tv_95th,
+    MAX(CASE WHEN code = 'tidalvolume' THEN p995 END) as tv_995th,
+    MAX(CASE WHEN code = 'resprate' THEN med END) as rr_med,
+    MAX(CASE WHEN code = 'resprate' THEN p95 END) as rr_95th,
+    MAX(CASE WHEN code = 'rmvent_spontcyc' THEN med END) as spontcyc_med,
+    MAX(CASE WHEN code = 'rmvent_sponttrig' THEN med END) as sponttrig_med,
+    MAX(CASE WHEN code = 'ti' THEN med END) as ti_med,
+    MAX(CASE WHEN code = 'ti' THEN p95 END) as ti_95th,
+    MAX(CASE WHEN code = 'te' THEN med END) as te_med,
+    MAX(CASE WHEN code = 'te' THEN p95 END) as te_95th,
+    MAX(CASE WHEN code = 'leak' THEN p95 END) as leak_95th,
+    MAX(CASE WHEN code = 'flg' THEN p95 END) as fl_95th,
+    MAX(CASE WHEN code = 'pulse' THEN med END) as pulse_med,
+    MAX(CASE WHEN code = 'pulse' THEN p95 END) as pulse_95th,
+    MAX(CASE WHEN code = 'spo2' THEN med END) as spo2_med,
+    -- Time with actual SpO2 readings, so dropouts and time without the oximeter don't count
+    MAX(CASE WHEN code = 'spo2' THEN seconds_read END) as oxi_seconds,
+    MAX(CASE WHEN code = 'spo2' THEN seconds_below_90 END) as t90_seconds,
+    MAX(CASE WHEN code = 'spo2' THEN seconds_below_94 END) as t94_seconds
+  FROM percentiles
+  GROUP BY oscar_date
+),
+-- Device settings, one row per session that has a therapy mode
+session_config AS (
+  SELECT
+    d.oscar_date, d.id, d.start_time, d.duration,
+    -- ResMed mode: 0 CPAP, 1 AutoSet, 3 Bilevel-S, 6 VPAPauto, 11 AutoSet for Her.
+    -- PAPMode is OSCAR's guess when the card has no settings record for the day.
+    COALESCE(
+      MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_mode' THEN st.value END),
+      MAX(CASE WHEN LOWER(c.channel_code) = 'papmode'
+               THEN CASE CAST(st.value AS INTEGER) WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 3 WHEN 4 THEN 6 END END)
+    ) as mode,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'pressure' THEN st.value END) as set_pressure,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'pressuremax' THEN st.value END) as max_pressure,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'ipap' THEN st.value END) as ipap,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'ipaphi' THEN st.value END) as max_ipap,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'epap' THEN st.value END) as epap,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'ps' THEN st.value END) as ps,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'epr' THEN st.value END) as epr,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'eprlevel' THEN st.value END) as epr_level,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_mask' THEN st.value END) as mask,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_climatecontrol' THEN st.value END) as climate_control,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_tempenable' THEN st.value END) as temp_enable,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_temp' THEN st.value END) as temperature,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_humidstat' THEN st.value END) as humid_status,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_humidlevel' THEN st.value END) as humid_level,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rmas1x_timin' THEN st.value END) as ti_min,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rmas1x_timax' THEN st.value END) as ti_max,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rmas1x_trigger' THEN st.value END) as trigger_level,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rmas1x_cycle' THEN st.value END) as cycle_level,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rmas1x_comfort' THEN st.value END) as response,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rmas1x_riseenable' THEN st.value END) as rise_enable,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'rmas1x_risetime' THEN st.value END) as rise_time
+  FROM day_sessions d
+  JOIN session_settings st ON st.session_id = d.id
+  JOIN channels c ON c.channel_id = st.channel_id AND c.profile_id = st.profile_id
+  GROUP BY d.oscar_date, d.id, d.start_time, d.duration
+),
+-- Report the settings of the day's longest CPAP session, preferring one with a known mode
+config AS MATERIALIZED (
+  SELECT * FROM (
+    SELECT sc.*,
+      ROW_NUMBER() OVER (PARTITION BY oscar_date ORDER BY mode = 16, duration DESC, start_time, id) as rn
+    FROM session_config sc
+    WHERE mode IS NOT NULL
+  )
+  WHERE rn = 1
+),
+nights AS (
+  SELECT oscar_date, LEAD(oscar_date) OVER (ORDER BY oscar_date) as next_date
+  FROM session_days
+),
+-- Nights with data, plus the empty nights in gaps of 7 or fewer (dates 8 or fewer days apart)
+calendar AS (
+  SELECT oscar_date as date, next_date FROM nights
+  UNION ALL
+  SELECT date(date, '+1 day'), next_date
+  FROM calendar
+  WHERE date(date, '+1 day') < next_date
+    AND julianday(next_date) - julianday(date) <= 8
+)
+SELECT
+  cal.date as date,
+  ROUND(sd.mask_on_hours, 2) as cpap_hrs,
+  -- Settings
+  CASE CAST(cfg.mode AS INTEGER)
+    WHEN 0 THEN 'CPAP'
+    WHEN 1 THEN 'AutoSet'
+    WHEN 11 THEN 'AutoSet for Her'
+    WHEN 3 THEN 'Bilevel-S'
+    WHEN 6 THEN 'VPAPauto'
+    WHEN 16 THEN 'Unknown'  -- OSCAR found no usable settings for the night
+    ELSE 'Unsupported (' || CAST(cfg.mode AS INTEGER) || ')'
+  END as mode,
+  CASE WHEN cfg.mode <> 16 THEN CASE CAST(cfg.mask AS INTEGER)
+    WHEN 0 THEN 'Pillows' WHEN 1 THEN 'Full Face' WHEN 2 THEN 'Nasal'
+    ELSE CASE WHEN cfg.mask IS NOT NULL THEN 'Unknown' END
+  END END as mask,
+  CASE CAST(cfg.climate_control AS INTEGER) WHEN 0 THEN 'Auto' WHEN 1 THEN 'Manual' END as climate,
+  CASE WHEN cfg.temp_enable >= 1 THEN cfg.temperature END as temp_c,
+  CASE WHEN cfg.humid_status >= 1 THEN cfg.humid_level END as humidity,
+  ROUND(CASE
+    WHEN cfg.mode = 0 THEN cfg.set_pressure
+    WHEN cfg.mode IN (1, 11) THEN cfg.max_pressure
+    WHEN cfg.mode = 3 THEN cfg.ipap
+    WHEN cfg.mode = 6 THEN cfg.max_ipap
+  END, 2) as set_ipap_max,
+  ROUND(CASE
+    -- AirSense modes: EPR level, 0 when EPR is off
+    WHEN cfg.mode IN (0, 1, 11) THEN CASE WHEN cfg.epr > 0 THEN COALESCE(cfg.epr_level, 0) ELSE 0 END
+    -- Bilevel-S has no PS setting of its own
+    WHEN cfg.mode = 3 THEN cfg.ipap - cfg.epap
+    WHEN cfg.mode = 6 THEN cfg.ps
+  END, 2) as set_ps,
+  ROUND(cfg.ti_min, 2) as set_ti_min,
+  ROUND(cfg.ti_max, 2) as set_ti_max,
+  CASE CAST(cfg.trigger_level AS INTEGER)
+    WHEN 0 THEN 'Very Low' WHEN 1 THEN 'Low' WHEN 2 THEN 'Med' WHEN 3 THEN 'High' WHEN 4 THEN 'Very High'
+  END as "trigger",
+  CASE CAST(cfg.cycle_level AS INTEGER)
+    WHEN 0 THEN 'Very Low' WHEN 1 THEN 'Low' WHEN 2 THEN 'Med' WHEN 3 THEN 'High' WHEN 4 THEN 'Very High'
+  END as "cycle",
+  CASE CAST(cfg.response AS INTEGER) WHEN 0 THEN 'Standard' WHEN 1 THEN 'Soft' END as response,
+  CASE WHEN cfg.rise_enable >= 1 THEN cfg.rise_time END as rise_time_ms,
+  -- Event counts (null when the day has no CPAP session). On summary-only nights OA, UA, H and CA
+  -- are OSCAR's estimates from the machine's nightly indexes; RERA and user flags are not available.
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.oa_count, 0) END as obstructive_cnt,
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.ua_count, 0) END as unclassified_cnt,
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.h_count, 0) END as hypopnea_cnt,
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.ca_count, 0) END as clear_airway_cnt,
+  CASE WHEN d.has_detail = 1 THEN d.rera_count END as rera_cnt,
+  CASE WHEN d.has_detail = 1 THEN d.uf1_count END as user_flag1_cnt,
+  CASE WHEN d.has_detail = 1 THEN d.uf2_count END as user_flag2_cnt,
+  -- Null when apneas were counted but no durations exist (summary-only data)
+  CASE WHEN sd.mask_on_hours > 0
+        AND NOT (d.apnea_seconds = 0 AND d.oa_count + d.ua_count + d.ca_count > 0)
+       THEN ROUND(d.apnea_seconds, 0) END as apnea_s,
+  -- Null when Steady Breathing is not enabled in OSCAR
+  ROUND(100.0 * d.steady_seconds / NULLIF(d.steady_total_seconds, 0), 2) as steady_pct,
+  -- Pressure / IPAP
+  ROUND(d.pressure_min, 2) as ipap_min,
+  ROUND(p.pressure_med, 2) as ipap_med,
+  ROUND(d.pressure_avg, 2) as ipap_avg,
+  ROUND(p.pressure_95th, 2) as ipap_p95,
+  -- EPAP
+  ROUND(d.epap_min, 2) as epap_min,
+  ROUND(p.epap_med, 2) as epap_med,
+  ROUND(d.epap_avg, 2) as epap_avg,
+  ROUND(p.epap_95th, 2) as epap_p95,
+  -- Minute ventilation (L/min)
+  ROUND(p.mv_med, 2) as minute_vent_med,
+  ROUND(p.mv_95th, 2) as minute_vent_p95,
+  ROUND(p.mv_995th, 2) as minute_vent_p995,
+  -- Tidal volume (mL)
+  ROUND(p.tv_med, 1) as tidal_vol_med,
+  ROUND(p.tv_95th, 1) as tidal_vol_p95,
+  ROUND(p.tv_995th, 1) as tidal_vol_p995,
+  -- Respiratory rate (breaths/min)
+  ROUND(p.rr_med, 2) as resp_rate_med,
+  ROUND(p.rr_95th, 2) as resp_rate_p95,
+  -- Spontaneous cycle and trigger (bilevel machines only)
+  ROUND(d.spontcyc_min, 2) as spont_cycle_min,
+  ROUND(p.spontcyc_med, 2) as spont_cycle_med,
+  ROUND(d.spontcyc_avg, 2) as spont_cycle_avg,
+  ROUND(d.sponttrig_min, 2) as spont_trigger_min,
+  ROUND(p.sponttrig_med, 2) as spont_trigger_med,
+  ROUND(d.sponttrig_avg, 2) as spont_trigger_avg,
+  -- Inspiratory and expiratory time (seconds)
+  ROUND(p.ti_med, 2) as insp_time_med,
+  ROUND(p.ti_95th, 2) as insp_time_p95,
+  ROUND(p.te_med, 2) as exp_time_med,
+  ROUND(p.te_95th, 2) as exp_time_p95,
+  -- Snore (0.0 to 5.0 scale)
+  ROUND(d.snore_avg, 3) as snore_avg,
+  -- Leak rate (L/min)
+  ROUND(d.leak_avg, 3) as leak_avg,
+  ROUND(p.leak_95th, 2) as leak_p95,
+  -- Flow limitation (0.00 to 1.00 scale)
+  ROUND(d.fl_avg, 3) as flow_limit_avg,
+  ROUND(p.fl_95th, 2) as flow_limit_p95,
+  -- Oximetry (null when no session >= 30m has SpO2 readings)
+  CASE WHEN p.oxi_seconds > 0 THEN ROUND(p.oxi_seconds / 3600.0, 2) END as oxi_hrs,
+  CASE WHEN p.oxi_seconds > 0 THEN d.pc_count END as pulse_change_cnt,
+  CASE WHEN p.oxi_seconds > 0 THEN d.sd_count END as spo2_drop_cnt,
+  CAST(ROUND(p.t90_seconds) AS INTEGER) as t90_s,
+  CAST(ROUND(p.t94_seconds) AS INTEGER) as t94_s,
+  ROUND(d.spo2_min, 1) as spo2_min,
+  ROUND(p.spo2_med, 1) as spo2_med,
+  ROUND(d.spo2_avg, 2) as spo2_avg,
+  ROUND(d.pulse_min, 1) as pulse_min,
+  ROUND(p.pulse_med, 1) as pulse_med,
+  ROUND(p.pulse_95th, 1) as pulse_p95,
+  COALESCE(sd.cpap_sessions, 0) as cpap_sessions,
+  -- Sessions with SpO2 data
+  COALESCE(d.oxi_sessions, 0) as oxi_sessions
+FROM calendar cal
+LEFT JOIN session_days sd ON sd.oscar_date = cal.date
+LEFT JOIN daily d ON d.oscar_date = cal.date
+LEFT JOIN pct p ON p.oscar_date = cal.date
+LEFT JOIN config cfg ON cfg.oscar_date = cal.date
+ORDER BY cal.date
