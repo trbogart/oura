@@ -25,19 +25,28 @@ Exports the following fields to a CSV file:
 Dates are written as mm/dd/yyyy; existing CSV dates may be
 either yyyy-mm-dd or mm/dd/yyyy.
 
+Sleep fields come from each Oura day's overnight sleep: the main session (`long_sleep`, else the
+longest), plus sessions within 2 hours before or after it, so a night split by a long awakening
+is counted in full. An earlier session must also be at least 60% asleep and not an Oura `rest` or
+`late_nap`, to exclude dozes before bed. Naps and sessions shorter than 30 minutes are excluded. When a night has more than one session, durations and restless periods are summed
+(gaps between sessions are not counted as time in bed or awakenings), lowest HR is the minimum,
+average HR, HRV and respiratory rate are weighted by sleep time, and latency comes from the
+longest session. Score, SpO2, activity and temperature fields are Oura's daily values.
+
 If a sleep staging directory is configured, also writes each sleep session's
 30-second hypnogram (`sleep_phase_30_sec`) as a Zeo-format CSV, which OSCAR can import.
 There is one file per OSCAR (noon-to-noon) day, `<dir>/<YYYYMMDD>.csv`, with one row per
-session in start order. Sessions shorter than 30 minutes are skipped.
+session in start order. The same overnight sessions are written as for the CSV.
 
 Days with no file are written. Existing day files are left alone, except the most recent one,
-which gets any new sessions (such as a nap) added. With `--force`, every day in the date range
+which gets any new sessions (such as the rest of a split night) added. With `--force`, every day in the date range
 is rewritten, with fetched sessions replacing rows that have the same start time. Staging is
 handled separately from the CSV, so either one can be filled in while the other is already
 up to date.
 
 By default retrieves the last 30 days, ignoring days
-that already have complete data in the CSV.
+that already have complete data in the CSV, except the most recent complete day, which is
+always refetched in case a later sleep session was added.
 
 This behavior can be overridden using
 

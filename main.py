@@ -23,7 +23,10 @@ TOKEN_FILE = '.oura_token.json'
 api_max_days = 30
 default_export_file = 'oura.csv'
 default_num_days = 30
-min_staging_minutes = 30  # shorter sleep sessions are not written as sleep staging files
+min_sleep_session_minutes = 30  # shorter sleep sessions are ignored (CSV and sleep staging)
+split_night_gap_minutes = 120  # sessions this close to the main sleep (before or after) are part of the same night
+split_night_min_efficiency = 60  # an earlier session must be at least this % asleep (to exclude dozes before bed)
+nap_types = ('rest', 'late_nap')  # Oura session types never included before the main sleep
 
 DATE = 'Date'
 READINESS_SCORE = 'Readiness Score'
@@ -69,6 +72,86 @@ def count_awakenings(phases: str | None) -> int | None:
     if not phases:
         return None
     return sum(1 for m in re.finditer('4+', phases) if m.start() > 0 and m.end() < len(phases))
+
+
+def is_counted_session(session: dict) -> bool:
+    """Whether a sleep session is long enough (and not deleted) to be included in the export."""
+    if session.get('type') == 'deleted':
+        return False
+    seconds = session.get('time_in_bed') or len(session.get('sleep_phase_30_sec') or '') * 30
+    return seconds >= min_sleep_session_minutes * 60
+
+
+def night_sessions(sessions: list[dict]) -> list[dict]:
+    """Select a day's overnight sleep: the main session (long_sleep preferred, else the longest), plus sessions
+    within split_night_gap_minutes of it, to cover a night split by a long awakening.
+
+    Later sessions are always included. Earlier sessions must also be mostly sleep (split_night_min_efficiency)
+    and not an Oura nap type, which excludes dozes before bed. Other naps are excluded by the gap.
+    """
+    candidates = sorted((s for s in sessions if is_counted_session(s) and s.get('bedtime_start')),
+                        key=lambda s: s['bedtime_start'])
+    if not candidates:
+        return []
+    main = max(candidates, key=lambda s: (s.get('type') == 'long_sleep', s.get('total_sleep_duration') or 0))
+    gap = timedelta(minutes=split_night_gap_minutes)
+    i = candidates.index(main)
+
+    night = [main]
+    night_end = datetime.fromisoformat(main['bedtime_end'])
+    for s in candidates[i + 1:]:
+        if datetime.fromisoformat(s['bedtime_start']) - night_end > gap:
+            break
+        night.append(s)
+        night_end = max(night_end, datetime.fromisoformat(s['bedtime_end']))
+
+    night_start = datetime.fromisoformat(main['bedtime_start'])
+    for s in reversed(candidates[:i]):
+        if night_start - datetime.fromisoformat(s['bedtime_end']) > gap:
+            break
+        efficiency = 100 * (s.get('total_sleep_duration') or 0) / s['time_in_bed'] if s.get('time_in_bed') else 0
+        if s.get('type') in nap_types or efficiency < split_night_min_efficiency:
+            break
+        night.insert(0, s)
+        night_start = datetime.fromisoformat(s['bedtime_start'])
+    return night
+
+
+def combine_sessions(sessions: list[dict]) -> dict:
+    """Merge a day's sleep sessions into one, in the shape of an Oura sleep session.
+
+    Durations and counts are summed (gaps between sessions are not included), the lowest heart rate is the minimum,
+    averages are weighted by sleep time, and latency comes from the longest session.
+    Adds 'awakenings', the summed count of awakenings within each session.
+    """
+    if not sessions:
+        return {}
+
+    def total(key, values=None):
+        values = [v for v in (values if values is not None else (s.get(key) for s in sessions)) if v is not None]
+        return sum(values) if values else None
+
+    def weighted_average(key, digits=3):
+        pairs = [(s[key], s.get('total_sleep_duration') or 0) for s in sessions if s.get(key) is not None]
+        if len(pairs) == 1:
+            return pairs[0][0]
+        weight = sum(w for _, w in pairs)
+        return round(sum(v * w for v, w in pairs) / weight, digits) if weight else None
+
+    lowest = [s['lowest_heart_rate'] for s in sessions if s.get('lowest_heart_rate') is not None]
+    longest = max(sessions, key=lambda s: (s.get('total_sleep_duration') or 0, s.get('time_in_bed') or 0))
+    combined = {
+        'lowest_heart_rate': min(lowest) if lowest else None,
+        'average_heart_rate': weighted_average('average_heart_rate'),
+        'average_hrv': weighted_average('average_hrv', None),  # Oura reports whole numbers
+        'average_breath': weighted_average('average_breath'),
+        'latency': longest.get('latency'),
+        'awakenings': total(None, [count_awakenings(s.get('sleep_phase_30_sec')) for s in sessions]),
+    }
+    for key in ('time_in_bed', 'total_sleep_duration', 'awake_time', 'deep_sleep_duration', 'rem_sleep_duration',
+                'restless_periods'):
+        combined[key] = total(key)
+    return combined
 
 
 # Oura sleep_phase_30_sec codes (1=deep, 2=light, 3=REM, 4=awake) to Zeo codes (1=wake, 2=REM, 3=light, 4=deep)
@@ -192,7 +275,8 @@ class Exporter:
                         complete = all(row.get(f) for f in FIELDNAMES[1:])
                         if complete and day > last_date:
                             last_date = day
-            start_date = last_date + timedelta(days=1)
+            # Refetch the most recent complete day, which may have gained a later sleep session
+            start_date = max(last_date, window_start)
 
         if start_date > end_date and not sleep_staging_dir:
             print("No new data to export.")
@@ -226,19 +310,18 @@ class Exporter:
 
     def _export_sleep_staging(self, token: dict, sleep_staging_dir: str, start_date: date, end_date: date,
                               force: bool):
-        sessions = []
+        day_sessions: dict[str, list[dict]] = {}
         for chunk_start, chunk_end in date_chunks(start_date, end_date):
             params = {'start_date': chunk_start.isoformat(),
                       'end_date': (chunk_end + timedelta(days=1)).isoformat()}
             for s in self._api_get(token, 'sleep', params).get('data', []):
-                if start_date.isoformat() <= s.get('day', '') <= end_date.isoformat() and s.get('type') != 'deleted':
-                    sessions.append(s)
+                if start_date.isoformat() <= s.get('day', '') <= end_date.isoformat():
+                    day_sessions.setdefault(s['day'], []).append(s)
+        sessions = [s for day in day_sessions.values() for s in night_sessions(day)]
 
         # Rows grouped by OSCAR (noon-to-noon) day, keyed by Start of Night
         days: dict[date, dict[str, str]] = {}
         for s in sessions:
-            if len(s.get('sleep_phase_30_sec') or '') * 30 < min_staging_minutes * 60:
-                continue
             staging = zeo_sleep_staging(s)
             if staging is None:
                 continue
@@ -349,21 +432,12 @@ class Exporter:
         spo2 = {r['day']: r for r in self._api_get(token, 'daily_spo2', params).get('data', [])}
         activity = {r['day']: r for r in self._api_get(token, 'daily_activity', params).get('data', [])}
 
-        # Pick the longest sleep session per day (type=long_sleep preferred)
-        sleep_sessions: dict[str, dict] = {}
+        # Merge each day's overnight sleep sessions (by Oura's day assignment)
+        day_sessions: dict[str, list[dict]] = {}
         for s in self._api_get(token, 'sleep', params).get('data', []):
-            day = s.get('day')
-            if not day:
-                continue
-            existing = sleep_sessions.get(day)
-            prefer = (
-                    existing is None
-                    or (s.get('type') == 'long_sleep' and existing.get('type') != 'long_sleep')
-                    or (s.get('type') == existing.get('type')
-                        and (s.get('total_sleep_duration') or 0) > (existing.get('total_sleep_duration') or 0))
-            )
-            if prefer:
-                sleep_sessions[day] = s
+            if s.get('day'):
+                day_sessions.setdefault(s['day'], []).append(s)
+        sleep_sessions = {day: combine_sessions(night_sessions(sessions)) for day, sessions in day_sessions.items()}
 
         def duration(seconds):
             if seconds is None:
@@ -390,7 +464,7 @@ class Exporter:
                 restless_periods = sl.get('restless_periods')
                 if restless_periods is not None:
                     restless_periods = round(restless_periods / (time_in_bed / 3600), 2) # periods per hour
-                awakenings = count_awakenings(sl.get('sleep_phase_30_sec'))
+                awakenings = sl.get('awakenings')
                 if awakenings is not None:
                     awakenings = round(awakenings / (time_in_bed / 3600), 2) # awakenings per hour
 
