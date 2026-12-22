@@ -1,4 +1,4 @@
-"""Settings shared by the copy_datalog scripts, read from the environment and .env."""
+"""Settings shared by the tools scripts, read from the environment and the project's .env."""
 import os
 from pathlib import Path
 from typing import Optional
@@ -6,7 +6,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 # Variables already set in the environment take priority over .env.
-load_dotenv(Path(__file__).with_name('.env'))
+load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 
 TRUE_VALUES = {'1', 'true', 'yes', 'on'}
 FALSE_VALUES = {'', '0', 'false', 'no', 'off'}

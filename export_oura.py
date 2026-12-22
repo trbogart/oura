@@ -600,10 +600,10 @@ class Exporter:
 
 if __name__ == '__main__':
     load_dotenv()
-    env_client_id = os.getenv('CLIENT_ID')
-    env_client_secret = os.getenv('CLIENT_SECRET')
+    env_client_id = os.getenv('OURA_CLIENT_ID')
+    env_client_secret = os.getenv('OURA_CLIENT_SECRET')
     if not env_client_id or not env_client_secret:
-        raise SystemExit("CLIENT_ID and CLIENT_SECRET must be set in .env")
+        raise SystemExit("OURA_CLIENT_ID and OURA_CLIENT_SECRET must be set in .env")
 
     parser = ArgumentParser('Personal Oura Data Exporter')
     parser.add_argument('-f', '--file',
@@ -617,9 +617,9 @@ if __name__ == '__main__':
     parser.add_argument('-e', '--end_date', type=parse_date,
                         help='End date in yyyy-mm-dd or mm/dd/yyyy format (inclusive, optional)')
     parser.add_argument('--force', action='store_true', help='Replace existing data if present')
-    parser.add_argument('--sleep_staging_dir', default=os.getenv('SLEEP_STAGING_DIR'),
+    parser.add_argument('--sleep_staging_dir', default=os.getenv('OURA_SLEEP_STAGING_DIR'),
                         help='Base directory for Zeo-format sleep staging files '
-                             '(default SLEEP_STAGING_DIR from .env; omitted if not set)')
+                             '(default OURA_SLEEP_STAGING_DIR from .env; omitted if not set)')
     parser.add_argument('--debug', action='store_true',
                         help='Print raw sleep API response for the most recent day and exit')
     args = parser.parse_args()

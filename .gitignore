@@ -3,3 +3,4 @@
 *.csv
 .oura_token.json
 oura_data/
+__pycache__/

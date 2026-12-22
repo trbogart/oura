@@ -17,7 +17,7 @@ def parse_args():
     oscar_default = env_path('OSCAR_PROGRAM')
     parser = argparse.ArgumentParser(
         description='Start OSCAR to import CPAP, oximetry and sleep stage data from the sources enabled by '
-                    'AIRBRIDGE_ENABLED, SOMNOTRACE_ENABLED and OURA_STAGING_ENABLED (environment or .env).')
+                    'AIRBRIDGE_ENABLED, SOMNOTRACE_ENABLED and OURA_SLEEP_STAGING_TO_OSCAR_ENABLED (environment or .env).')
     parser.add_argument('-o', '--oscar', default=oscar_default, type=Path,
                         help=f'OSCAR program (default: $OSCAR_PROGRAM = {oscar_default})')
     args = parser.parse_args()
@@ -73,11 +73,13 @@ def oura_staged_files(source: Path, first_day: Optional[str]) -> List[Path]:
 
 
 def oura_imports() -> List[str]:
-    """Oura sleep stages (Zeo-format CSV files) from the staging folder, from OURA_STAGING_FIRST_DAY on."""
-    source = source_dir('OURA_STAGING_DIR')
-    first_day = os.environ.get('OURA_STAGING_FIRST_DAY') or None
+    """Oura sleep stages (Zeo-format CSV files) from the staging folder, from OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY on."""
+    # The Oura export's OURA_SLEEP_STAGING_DIR, unless OURA_SLEEP_STAGING_TO_OSCAR_DIR overrides it.
+    override = 'OURA_SLEEP_STAGING_TO_OSCAR_DIR'
+    source = source_dir(override if os.environ.get(override) else 'OURA_SLEEP_STAGING_DIR')
+    first_day = os.environ.get('OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY') or None
     if first_day is not None and not (len(first_day) == 8 and first_day.isdigit()):
-        raise SourceError(f'OURA_STAGING_FIRST_DAY must be YYYYMMDD, not {first_day!r}')
+        raise SourceError(f'OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY must be YYYYMMDD, not {first_day!r}')
     files = oura_staged_files(source, first_day)
     if not files:
         since = f' from {first_day} on' if first_day else ''
@@ -94,7 +96,7 @@ def oura_imports() -> List[str]:
 SOURCES = (
     ('AirBridge', 'AIRBRIDGE_ENABLED', airbridge_imports),
     ('SomnoTrace', 'SOMNOTRACE_ENABLED', somnotrace_imports),
-    ('Oura', 'OURA_STAGING_ENABLED', oura_imports),
+    ('Oura', 'OURA_SLEEP_STAGING_TO_OSCAR_ENABLED', oura_imports),
 )
 
 

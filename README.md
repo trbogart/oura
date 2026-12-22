@@ -68,17 +68,23 @@ This behavior can be overridden using
 - `-s` or `--start_date` - sets the start date in yyyy-mm-dd or mm/dd/yyyy format (overrides `--num_days`)
 - `-e` or `--end_date` - sets the inclusive end date in yyyy-mm-dd or mm/dd/yyyy format (default today)
 - `--force` - ignore existing data (CSV and sleep staging days)
-- `--sleep_staging_dir` - base directory for sleep staging files (default `SLEEP_STAGING_DIR` in `.env`)
+- `--sleep_staging_dir` - base directory for sleep staging files (default `OURA_SLEEP_STAGING_DIR` in `.env`)
 - `--debug` - print the raw sleep API response for the most recent day and exit
 
 ## Instructions
 
 1. Create application and credentials on http://developer.ouraring.com
 2. Set redirect URI to http://localhost:8080/callback
-3. Create `.env` file with `CLIENT_ID` and `CLIENT_SECRET` variables
+3. Create `.env` file with `OURA_CLIENT_ID` and `OURA_CLIENT_SECRET` variables
 4. Install Python and create VM
 5. Run `pip install -r requirements.txt` in VM
-6. Run `python main.py`
+6. Run `python export_oura.py`
+
+## Tools
+
+The `tools` folder has scripts for backing up CPAP, oximetry and sleep staging data and importing
+it into OSCAR, plus `daily_health.ps1`, which runs them together with the Oura export. See
+[tools/README.md](tools/README.md).
 
 ## Tests
 

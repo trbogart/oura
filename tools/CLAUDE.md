@@ -40,9 +40,9 @@ The bin file is still copied. The csv file will be created if it doesn't exist o
 # import_oscar
 
 Start OSCAR once with an --import for each source enabled by AIRBRIDGE_ENABLED, SOMNOTRACE_ENABLED and
-OURA_STAGING_ENABLED. Oura imports the Zeo-format YYYYMMDD.csv files in OURA_STAGING_DIR, ignoring days
-before OURA_STAGING_FIRST_DAY if defined.
+OURA_SLEEP_STAGING_TO_OSCAR_ENABLED. Oura imports the Zeo-format YYYYMMDD.csv files in OURA_SLEEP_STAGING_DIR (or OURA_SLEEP_STAGING_TO_OSCAR_DIR if set), ignoring days
+before OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY if defined.
 
 # Common
 
-python-dotenv is required; settings are loaded by datalog_env.py.
+python-dotenv is required; settings are loaded by datalog_env.py from the project's .env (the parent folder).

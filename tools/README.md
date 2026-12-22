@@ -1,4 +1,4 @@
-# copy_datalog
+# Tools
 
 Scripts for backing up sleep data into a single folder (for example, one synced by Dropbox):
 
@@ -7,7 +7,8 @@ Scripts for backing up sleep data into a single folder (for example, one synced 
   SomnoTrace's Viatom/Wellue oximetry recordings to CSV.
 - **`import_oscar.py`** starts OSCAR to import data from the enabled sources (AirBridge,
   SomnoTrace, Oura sleep staging).
-- **`daily_health.ps1`** (or **`daily_health.cmd`**) runs all of the above, plus an Oura export.
+- **`daily_health.ps1`** (or **`daily_health.cmd`**) runs all of the above, plus the Oura export
+  (`../export_oura.py`).
 
 The copy scripts only copy files that are new or have changed since the last run, so they are
 safe to run repeatedly. They never modify or delete anything in the source folders.
@@ -19,8 +20,9 @@ safe to run repeatedly. They never modify or delete anything in the source folde
 
 ## Configuration
 
-Settings come from environment variables. The easiest way to set them is a `.env` file next
-to the scripts (it is git-ignored, since the paths are machine-specific):
+Settings come from environment variables. The easiest way to set them is the project's `.env`
+file (in the folder above this one, shared with the Oura export; it is git-ignored, since the
+paths are machine-specific):
 
 ```ini
 OSCAR_PROGRAM = C:\Program Files\OSCAR\OSCAR.exe
@@ -35,9 +37,9 @@ AIRBRIDGE_ENABLED = true
 AIRBRIDGE_DATA_DIR = C:\Users\me\AirBridge
 AIRBRIDGE_TARGET_DIR = C:\Users\me\Dropbox\Sleep\AirBridge
 
-OURA_STAGING_ENABLED = true
-OURA_STAGING_DIR = C:\Users\me\CPAP\Staging
-OURA_STAGING_FIRST_DAY = 20261219
+OURA_SLEEP_STAGING_DIR = C:\Users\me\CPAP\Staging
+OURA_SLEEP_STAGING_TO_OSCAR_ENABLED = true
+OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY = 20261219
 ```
 
 The `*_ENABLED` variables turn each source on or off in `copy_smb.py` and `import_oscar.py`.
@@ -65,7 +67,7 @@ The profile and `Backup` levels are dropped, and `.gz` files are uncompressed. F
 If OSCAR kept both a compressed and an uncompressed copy of a file, the uncompressed one is used.
 
 ```
-python copy_oscar.py [-s SOURCE] [-t TARGET] [-p PROFILE] [-m MACHINE]
+python tools/copy_oscar.py [-s SOURCE] [-t TARGET] [-p PROFILE] [-m MACHINE]
 ```
 
 | Option            | Default             | Description                                       |
@@ -80,8 +82,8 @@ python copy_oscar.py [-s SOURCE] [-t TARGET] [-p PROFILE] [-m MACHINE]
 For each enabled source, mirrors the whole `<NAME>_DATA_DIR` folder into `<NAME>_TARGET_DIR`,
 keeping its folder structure:
 
-| Source     | Enabled by           | Folders                                         |
-|------------|----------------------|-------------------------------------------------|
+| Source     | Enabled by           | Folders                                          |
+|------------|----------------------|--------------------------------------------------|
 | AirBridge  | `AIRBRIDGE_ENABLED`  | `AIRBRIDGE_DATA_DIR` -> `AIRBRIDGE_TARGET_DIR`   |
 | SomnoTrace | `SOMNOTRACE_ENABLED` | `SOMNOTRACE_DATA_DIR` -> `SOMNOTRACE_TARGET_DIR` |
 
@@ -101,7 +103,7 @@ If an enabled source is misconfigured or can't be read, the other source is stil
 the script exits with code 1.
 
 ```
-python copy_smb.py
+python tools/copy_smb.py
 ```
 
 ### Known limitations
@@ -123,26 +125,27 @@ are little-endian.
 
 Starts OSCAR once, with an `--import` for each enabled source:
 
-| Source     | Enabled by             | Imports                                                                                   |
-|------------|------------------------|-------------------------------------------------------------------------------------------|
-| AirBridge  | `AIRBRIDGE_ENABLED`    | `--import ResMed <AIRBRIDGE_DATA_DIR>`                                                     |
-| SomnoTrace | `SOMNOTRACE_ENABLED`   | `--import ResMed <SOMNOTRACE_DATA_DIR>`                                                    |
-|            |                        | `--import Viatom <SOMNOTRACE_DATA_DIR>/OXIMETRY/<latest>`                                   |
-|            |                        | `--import Zeo <SOMNOTRACE_DATA_DIR>/SOMNOSTAGE/<latest>`                                   |
-| Oura       | `OURA_STAGING_ENABLED` | `--import Zeo <OURA_STAGING_DIR>/<day>.csv` for each day from `OURA_STAGING_FIRST_DAY` on |
+| Source     | Enabled by                            | Imports                                                                                                        |
+|------------|---------------------------------------|----------------------------------------------------------------------------------------------------------------|
+| AirBridge  | `AIRBRIDGE_ENABLED`                   | `--import ResMed <AIRBRIDGE_DATA_DIR>`                                                                         |
+| SomnoTrace | `SOMNOTRACE_ENABLED`                  | `--import ResMed <SOMNOTRACE_DATA_DIR>`                                                                        |
+|            |                                       | `--import Viatom <SOMNOTRACE_DATA_DIR>/OXIMETRY/<latest>`                                                      |
+|            |                                       | `--import Zeo <SOMNOTRACE_DATA_DIR>/SOMNOSTAGE/<latest>`                                                       |
+| Oura       | `OURA_SLEEP_STAGING_TO_OSCAR_ENABLED` | `--import Zeo <OURA_SLEEP_STAGING_DIR>/<day>.csv` for each day from `OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY` on |
 
 - `<latest>` is the most recent date-named subfolder (for example `202611`), found by sorting
   the names. If a folder has no dated subfolder, that import is left out.
-- The Oura staging files are the Zeo-format `YYYYMMDD.csv` files written by the Oura export.
-  Without `OURA_STAGING_FIRST_DAY`, the whole folder is imported
-  (`--import Zeo <OURA_STAGING_DIR>`). If there are no files to import, that import is left out.
+- The Oura staging files are the Zeo-format `YYYYMMDD.csv` files the Oura export writes to
+  `OURA_SLEEP_STAGING_DIR`. To import from another folder, set `OURA_SLEEP_STAGING_TO_OSCAR_DIR`.
+  Without `OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY`, the whole folder is imported
+  (`--import Zeo <OURA_SLEEP_STAGING_DIR>`). If there are no files to import, that import is left out.
 - If an enabled source is misconfigured (for example, its folder is missing), it is left out,
   the others are still imported, and the script exits with code 1.
 - If there is nothing to import, OSCAR is not started. Otherwise the script starts OSCAR and
   exits without waiting for it to close.
 
 ```
-python import_oscar.py [-o OSCAR]
+python tools/import_oscar.py [-o OSCAR]
 ```
 
 | Option          | Default          | Description   |
@@ -154,13 +157,12 @@ python import_oscar.py [-o OSCAR]
 Runs the daily jobs in this order, each with its default arguments:
 
 1. `copy_oscar.py` (today's imports are backed up tomorrow)
-2. Oura export (`../oura/main.py`), which also writes the Oura sleep staging files
+2. Oura export (`../export_oura.py`), which also writes the Oura sleep staging files
 3. `import_oscar.py`
 4. `copy_smb.py`
 
 Every script runs with the Python from the `oura` conda environment (`%USERPROFILE%\anaconda3\envs\oura\python.exe`),
-from its own folder so that its `.env` is
-found. If a job fails, the others still run, and the script exits with code 1 at the end. If
+from its own folder, so that relative paths such as `oura_data` resolve. If a job fails, the others still run, and the script exits with code 1 at the end. If
 the Oura export writes at least one row, the file named in its last
 `Exported <N> total rows to <path>` message opens right away.
 
@@ -168,5 +170,11 @@ the Oura export writes at least one row, the file named in its last
 window waits for a key press before it closes.
 
 ```
-powershell -ExecutionPolicy Bypass -File daily_health.ps1
+powershell -ExecutionPolicy Bypass -File tools\daily_health.ps1
 ```
+
+## sql
+
+SQL queries for exporting daily ResMed data from OSCAR's database:
+`oscar_resmed_daily_export.sql`, and `oscar_resmed_daily_export_clipped.sql`, which clips
+oximetry to the night's CPAP sessions.
