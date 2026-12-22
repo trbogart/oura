@@ -9,6 +9,7 @@ Scripts for backing up sleep data into a single folder (for example, one synced 
 - **`import_oscar_somnotrace.py`** starts OSCAR to import the latest CPAP, oximetry, and sleep staging data from
   SomnoTrace.
 - **`import_oscar_airbridge.py`** starts OSCAR to import CPAP data from AirBridge.
+- **`import_oscar_oura.py`** starts OSCAR to import Oura sleep staging data (Zeo-format CSV files).
 - **`daily_health.ps1`** (or **`daily_health.cmd`**) runs all of the above, plus an Oura export.
 
 The copy scripts only copy files that are new or have changed since the last run, so they are
@@ -164,6 +165,30 @@ python import_oscar_airbridge.py [-s SOURCE] [-o OSCAR]
 |------------------|-----------------------|-----------------------|
 | `-s`, `--source` | `$AIRBRIDGE_DATA_DIR` | AirBridge data folder |
 | `-o`, `--oscar`  | `$OSCAR_PROGRAM`      | OSCAR program         |
+
+## import_oscar_oura.py
+
+Starts OSCAR and has it import the Oura sleep staging files (Zeo-format `YYYYMMDD.csv` files,
+written by the Oura export) from the staging folder:
+
+```
+OSCAR --import Zeo <source>/<first day>.csv --import Zeo <source>/<next day>.csv ...
+```
+
+Files for days before the first day are left out. With no first day, the whole folder is
+imported (`OSCAR --import Zeo <source>`). If `OURA_STAGING_DIR` is not set (and no `--source`
+is given), or no files are left to import, the script does nothing. Otherwise it starts OSCAR
+and exits without waiting for it to close.
+
+```
+python import_oscar_oura.py [-s SOURCE] [-f FIRST_DAY] [-o OSCAR]
+```
+
+| Option              | Default                   | Description                              |
+|---------------------|---------------------------|------------------------------------------|
+| `-s`, `--source`    | `$OURA_STAGING_DIR`       | Oura staging folder                      |
+| `-f`, `--first-day` | `$OURA_STAGING_FIRST_DAY` | First day to import, as `YYYYMMDD`       |
+| `-o`, `--oscar`     | `$OSCAR_PROGRAM`          | OSCAR program                            |
 
 ## daily_health.ps1
 
