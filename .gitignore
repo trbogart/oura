@@ -2,3 +2,4 @@
 .env
 *.csv
 .oura_token.json
+oura_data/

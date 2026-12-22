@@ -2,7 +2,7 @@
 
 ## Description
 
-Exports the following fields to a CSV file:
+Exports the following fields to CSV files:
 
 - Date
 - Readiness Score
@@ -21,6 +21,12 @@ Exports the following fields to a CSV file:
 - Awake Time (min)
 - Deep Sleep (min)
 - REM Sleep (min)
+
+By default, rows are written to monthly files `oura_data/YYYY/oura_YYYYMM.csv`; with `--file`,
+everything goes to that one file. Each file is written as soon as its data is fetched. A file only
+spans its first to last day with data: days without data are written as empty rows only when they
+fall between days with data, and a file with no data at all is not written. For each file that
+changes, `Exported <N> total rows to <path>` is printed.
 
 Dates are written as mm/dd/yyyy; existing CSV dates may be
 either yyyy-mm-dd or mm/dd/yyyy.
@@ -56,13 +62,13 @@ always refetched in case a later sleep session was added.
 
 This behavior can be overridden using
 
-- `-f` or `--file` - set the CSV file to use (default `oura.csv`)
+- `-f` or `--file` - export everything to this single CSV file instead of monthly files
+- `-o` or `--output_dir` - directory for monthly files (default `oura_data`)
 - `-n` or `--num_days` - set the number of days to include relative to end date (default is 30)
 - `-s` or `--start_date` - sets the start date in yyyy-mm-dd or mm/dd/yyyy format (overrides `--num_days`)
 - `-e` or `--end_date` - sets the inclusive end date in yyyy-mm-dd or mm/dd/yyyy format (default today)
 - `--force` - ignore existing data (CSV and sleep staging days)
 - `--sleep_staging_dir` - base directory for sleep staging files (default `SLEEP_STAGING_DIR` in `.env`)
-- `--exclude_empty` - exclude days with no data in CSV file
 - `--debug` - print the raw sleep API response for the most recent day and exit
 
 ## Instructions

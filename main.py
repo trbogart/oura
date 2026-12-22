@@ -1,4 +1,5 @@
 import csv
+import io
 import json
 import math
 import os
@@ -21,7 +22,7 @@ REDIRECT_URI = 'http://localhost:8080/callback'
 TOKEN_FILE = '.oura_token.json'
 
 api_max_days = 30
-default_export_file = 'oura.csv'
+default_output_dir = 'oura_data'
 default_num_days = 30
 min_sleep_session_minutes = 30  # shorter sleep sessions are ignored (CSV and sleep staging)
 split_night_gap_minutes = 120  # sessions this close to the main sleep (before or after) are part of the same night
@@ -245,12 +246,65 @@ def write_zeo_rows(path: str, rows: dict[str, str]):
             f.write(rows[key] + '\n')
 
 
-def date_chunks(start_date: date, end_date: date):
-    """Split an inclusive date range into chunks the API accepts."""
+def date_chunks(start_date: date, end_date: date, key=None):
+    """Split an inclusive date range into chunks the API accepts.
+
+    If key is given (e.g. the output file for a date), a chunk never spans dates with different keys.
+    """
     while start_date <= end_date:
         chunk_end = min(end_date, start_date + timedelta(days=api_max_days - 1))
+        if key is not None:
+            day = start_date
+            while day < chunk_end and key(day + timedelta(days=1)) == key(start_date):
+                day += timedelta(days=1)
+            chunk_end = day
         yield start_date, chunk_end
         start_date = chunk_end + timedelta(days=1)
+
+
+def is_empty_row(row: dict) -> bool:
+    return all(v in (None, '') for k, v in row.items() if k != DATE)
+
+
+def read_csv_rows(path: str) -> dict[date, dict]:
+    """Read an export file's rows keyed by date (empty if the file doesn't exist)."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, 'r', newline='') as f:
+        return {parse_date(row[DATE]): row for row in csv.DictReader(f)}
+
+
+def write_csv_rows(path: str, new_rows: list[dict]) -> tuple[date, date] | None:
+    """Merge rows into an export file, replacing rows with the same date.
+
+    Only the span between the first and last rows with data is kept, with empty rows filling any gaps inside it;
+    a file with no data is not written. Returns the file's first and last dates, or None if it was not modified.
+    """
+    rows = read_csv_rows(path)
+    rows.update({parse_date(r[DATE]): r for r in new_rows})
+    data_days = [d for d, r in rows.items() if not is_empty_row(r)]
+    if not data_days:
+        return None
+    first, last = min(data_days), max(data_days)
+
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=FIELDNAMES, extrasaction='ignore', lineterminator='\r\n')
+    writer.writeheader()
+    day = first
+    while day <= last:
+        writer.writerow({**rows.get(day, {}), DATE: format_date(day)})
+        day += timedelta(days=1)
+    content = out.getvalue()
+
+    if os.path.exists(path):
+        with open(path, 'r', newline='') as f:
+            if f.read() == content:
+                return None
+    if os.path.dirname(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', newline='') as f:
+        f.write(content)
+    return first, last
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
@@ -278,20 +332,22 @@ class Exporter:
         self.client_id = client_id
         self.client_secret = client_secret
 
-    def run(self, export_file: str,
+    def run(self, export_file: str | None = None, output_dir: str = default_output_dir,
             num_days: int = 0, start_date: date | None = None, end_date: date | None = None,
-            force: bool = False, exclude_empty: bool = False, sleep_staging_dir: str | None = None):
+            force: bool = False, sleep_staging_dir: str | None = None):
+        """Export to export_file if given, else to monthly files <output_dir>/YYYY/oura_YYYYMM.csv."""
         if end_date is None:
             end_date = date.today()
         window_start = start_date or end_date - timedelta(days=max(1, num_days) - 1)
 
+        def csv_path(day: date) -> str:
+            return export_file or os.path.join(output_dir, f'{day:%Y}', f'oura_{day:%Y%m}.csv')
+
         if start_date is None:
             last_date = window_start - timedelta(days=1)
-            if not force and os.path.exists(export_file):
-                with open(export_file, 'r') as f:
-                    reader = csv.DictReader(f)
-                    for row in reader:
-                        day = parse_date(row[DATE])
+            if not force:
+                for path in {csv_path(d) for d, _ in date_chunks(window_start, end_date, csv_path)}:
+                    for day, row in read_csv_rows(path).items():
                         complete = all(row.get(f) for f in FIELDNAMES[1:])
                         if complete and day > last_date:
                             last_date = day
@@ -305,24 +361,30 @@ class Exporter:
         token = self._authenticate()
 
         if start_date <= end_date:
-            self._export_csv(token, export_file, start_date, end_date, exclude_empty)
+            self._export_csv(token, csv_path, start_date, end_date)
         else:
             print("No new CSV data to export.")
 
         if sleep_staging_dir:
             self._export_sleep_staging(token, sleep_staging_dir, window_start, end_date, force)
 
-    def _export_csv(self, token: dict, export_file: str, start_date: date, end_date: date, exclude_empty: bool):
-        rows = []
-        for chunk_start, chunk_end in date_chunks(start_date, end_date):
-            batch = self._fetch_data(token, chunk_start, chunk_end, exclude_empty)
-            if len(batch) > 1:
-                print(f"Adding {len(batch)} rows between {chunk_start} and {chunk_end}")
-            elif len(batch) == 1:
-                print(f'Adding 1 row on {chunk_start}')
-            rows.extend(batch)
-        self._write_csv(rows, export_file)
-        print(f'Exported {len(rows)} total rows to {export_file}')
+    def _export_csv(self, token: dict, csv_path, start_date: date, end_date: date):
+        """Fetch in chunks that never span two files, writing each file as soon as a chunk is fetched."""
+        spans: dict[str, tuple[date, date]] = {}  # first and last dates of each modified file
+        fetched_start: dict[str, date] = {}
+        chunks = list(date_chunks(start_date, end_date, csv_path))
+        for i, (chunk_start, chunk_end) in enumerate(chunks):
+            path = csv_path(chunk_start)
+            fetched_start.setdefault(path, chunk_start)
+            span = write_csv_rows(path, self._fetch_data(token, chunk_start, chunk_end))
+            if span is not None:
+                spans[path] = span
+            # Report a file once all of its chunks are done: the rows in it that this export covered
+            if path in spans and (i + 1 == len(chunks) or csv_path(chunks[i + 1][0]) != path):
+                first, last = max(spans[path][0], fetched_start[path]), min(spans[path][1], chunk_end)
+                print(f'Exported {max(0, (last - first).days + 1)} total rows to {path}')
+        if not spans:
+            print("No new CSV data to export.")
 
     def _export_sleep_staging(self, token: dict, sleep_staging_dir: str, start_date: date, end_date: date,
                               force: bool):
@@ -457,7 +519,7 @@ class Exporter:
         response.raise_for_status()
         return response.json()
 
-    def _fetch_data(self, token: dict, start_date: date, end_date: date, exclude_empty: bool) -> list[dict]:
+    def _fetch_data(self, token: dict, start_date: date, end_date: date) -> list[dict]:
         params = {'start_date': start_date.isoformat(), 'end_date': (end_date + timedelta(days=1)).isoformat()}
 
         readiness = {r['day']: r for r in self._api_get(token, 'daily_readiness', params).get('data', [])}
@@ -501,50 +563,31 @@ class Exporter:
                 if awakenings is not None:
                     awakenings = round(awakenings / (time_in_bed / 3600), 2) # awakenings per hour
 
-            if not exclude_empty or r or sc or sl or sp:
-                rows.append({
-                    DATE: format_date(current),
-                    READINESS_SCORE: r.get('score'),
-                    SLEEP_SCORE: sc.get('score'),
-                    RHR: sl.get('lowest_heart_rate'),
-                    AVG_RHR: sl.get('average_heart_rate'),
-                    HRV: sl.get('average_hrv'),
-                    SPO2: (sp.get('spo2_percentage') or {}).get('average') or None,  # Oura reports 0 for no data
-                    RESP_RATE: sl.get('average_breath'),
-                    BDI: sp.get('breathing_disturbance_index'),
-                    AWAKE: duration(sl.get('awake_time')),
-                    SLEEP_EFFICIENCY: sleep_eff,
-                    RESTLESS: restless_periods,
-                    AWAKENINGS: awakenings,
-                    ACTIVITY_SCORE: act.get('score') or None,  # 0 means no data (e.g. ring not worn)
-                    TIME_IN_BED: duration(sl.get('time_in_bed')),
-                    SLEEP_TIME: duration(sl.get('total_sleep_duration')),
-                    DEEP_SLEEP: duration(sl.get('deep_sleep_duration')),
-                    REM_SLEEP: duration(sl.get('rem_sleep_duration')),
-                    LATENCY: duration(sl.get('latency')),
-                    TEMP: r.get('temperature_deviation')
-                })
+            rows.append({
+                DATE: format_date(current),
+                READINESS_SCORE: r.get('score'),
+                SLEEP_SCORE: sc.get('score'),
+                RHR: sl.get('lowest_heart_rate'),
+                AVG_RHR: sl.get('average_heart_rate'),
+                HRV: sl.get('average_hrv'),
+                SPO2: (sp.get('spo2_percentage') or {}).get('average') or None,  # Oura reports 0 for no data
+                RESP_RATE: sl.get('average_breath'),
+                BDI: sp.get('breathing_disturbance_index'),
+                AWAKE: duration(sl.get('awake_time')),
+                SLEEP_EFFICIENCY: sleep_eff,
+                RESTLESS: restless_periods,
+                AWAKENINGS: awakenings,
+                ACTIVITY_SCORE: act.get('score') or None,  # 0 means no data (e.g. ring not worn)
+                TIME_IN_BED: duration(sl.get('time_in_bed')),
+                SLEEP_TIME: duration(sl.get('total_sleep_duration')),
+                DEEP_SLEEP: duration(sl.get('deep_sleep_duration')),
+                REM_SLEEP: duration(sl.get('rem_sleep_duration')),
+                LATENCY: duration(sl.get('latency')),
+                TEMP: r.get('temperature_deviation')
+            })
             current += timedelta(days=1)
 
         return rows
-
-    @staticmethod
-    def _write_csv(new_rows: list[dict], export_file: str):
-        new_dates = {parse_date(r[DATE]) for r in new_rows}
-        existing_rows = []
-        if os.path.exists(export_file):
-            with open(export_file, 'r') as f:
-                for row in csv.DictReader(f):
-                    day = parse_date(row[DATE])
-                    if day not in new_dates:
-                        row[DATE] = format_date(day)
-                        existing_rows.append(row)
-
-        all_rows = sorted(existing_rows + new_rows, key=lambda r: parse_date(r[DATE]))
-        with open(export_file, 'w', newline='') as f:
-            writer = csv.DictWriter(f, fieldnames=FIELDNAMES, extrasaction='ignore')
-            writer.writeheader()
-            writer.writerows(all_rows)
 
     def debug(self):
         from pprint import pprint
@@ -563,15 +606,16 @@ if __name__ == '__main__':
         raise SystemExit("CLIENT_ID and CLIENT_SECRET must be set in .env")
 
     parser = ArgumentParser('Personal Oura Data Exporter')
-    parser.add_argument('-f', '--file', default=default_export_file,
-                        help=f'Export file (default {default_export_file})')
+    parser.add_argument('-f', '--file',
+                        help='Export everything to this single file (default: monthly files in the output directory)')
+    parser.add_argument('-o', '--output_dir', default=default_output_dir,
+                        help=f'Directory for monthly files YYYY/oura_YYYYMM.csv (default {default_output_dir})')
     parser.add_argument('-n', '--num_days', type=int, default=default_num_days,
                         help=f'Maximum days to export (default {default_num_days}, ignored if start date set)')
     parser.add_argument('-s', '--start_date', type=parse_date,
                         help='Start date in yyyy-mm-dd or mm/dd/yyyy format (inclusive, optional)')
     parser.add_argument('-e', '--end_date', type=parse_date,
                         help='End date in yyyy-mm-dd or mm/dd/yyyy format (inclusive, optional)')
-    parser.add_argument('--exclude_empty', action='store_true', help='Exclude empty rows')
     parser.add_argument('--force', action='store_true', help='Replace existing data if present')
     parser.add_argument('--sleep_staging_dir', default=os.getenv('SLEEP_STAGING_DIR'),
                         help='Base directory for Zeo-format sleep staging files '
@@ -585,5 +629,5 @@ if __name__ == '__main__':
     if args.debug:
         exporter.debug()
     else:
-        exporter.run(args.file, args.num_days, args.start_date, args.end_date, args.force, args.exclude_empty,
+        exporter.run(args.file, args.output_dir, args.num_days, args.start_date, args.end_date, args.force,
                      args.sleep_staging_dir)
