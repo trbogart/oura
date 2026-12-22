@@ -25,13 +25,19 @@ Exports the following fields to a CSV file:
 Dates are written as mm/dd/yyyy; existing CSV dates may be
 either yyyy-mm-dd or mm/dd/yyyy.
 
-Sleep fields come from each Oura day's overnight sleep: the main session (`long_sleep`, else the
-longest), plus sessions within 2 hours before or after it, so a night split by a long awakening
-is counted in full. An earlier session must also be at least 60% asleep and not an Oura `rest` or
-`late_nap`, to exclude dozes before bed. Naps and sessions shorter than 30 minutes are excluded. When a night has more than one session, durations and restless periods are summed
-(gaps between sessions are not counted as time in bed or awakenings), lowest HR is the minimum,
-average HR, HRV and respiratory rate are weighted by sleep time, and latency comes from the
-longest session. Score, SpO2, activity and temperature fields are Oura's daily values.
+Sleep fields come from each Oura day's overnight sleep. The main session is the day's
+`long_sleep`; if there is none (Oura sometimes types a short night as `sleep` or `late_nap`), it is
+the longest session of at least 2 hours starting between 6 PM the evening before and 6 AM.
+Otherwise the sleep fields are left blank, so naps never stand in for a missing night. Sessions
+within 2 hours before or after the main session are added, so a night split by a long awakening
+is counted in full; an earlier session must also be at least 60% asleep and not an Oura `rest` or
+`late_nap`, to exclude dozes before bed. Sessions shorter than 30 minutes are ignored.
+
+When a night has more than one session, durations and restless periods are summed (gaps between
+sessions are not counted as time in bed or awakenings), lowest HR is the minimum, average HR, HRV
+and respiratory rate are weighted by sleep time, and latency comes from the longest session.
+Score, SpO2, activity and temperature fields are Oura's daily values; an SpO2 or activity score of
+0 (Oura's value when there is no data) is left blank.
 
 If a sleep staging directory is configured, also writes each sleep session's
 30-second hypnogram (`sleep_phase_30_sec`) as a Zeo-format CSV, which OSCAR can import.

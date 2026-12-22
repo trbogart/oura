@@ -27,6 +27,8 @@ min_sleep_session_minutes = 30  # shorter sleep sessions are ignored (CSV and sl
 split_night_gap_minutes = 120  # sessions this close to the main sleep (before or after) are part of the same night
 split_night_min_efficiency = 60  # an earlier session must be at least this % asleep (to exclude dozes before bed)
 nap_types = ('rest', 'late_nap')  # Oura session types never included before the main sleep
+fallback_main_minutes = 120  # without a long_sleep, the main sleep must be at least this long and start overnight
+night_start_hour, night_end_hour = 18, 6  # overnight: 6 PM the evening before to 6 AM on the Oura day
 
 DATE = 'Date'
 READINESS_SCORE = 'Readiness Score'
@@ -82,18 +84,34 @@ def is_counted_session(session: dict) -> bool:
     return seconds >= min_sleep_session_minutes * 60
 
 
+def is_overnight_start(session: dict) -> bool:
+    """Whether a session starts between night_start_hour the evening before its Oura day and night_end_hour."""
+    if not session.get('day') or not session.get('bedtime_start'):
+        return False
+    start = datetime.fromisoformat(session['bedtime_start']).replace(tzinfo=None)
+    day = datetime.fromisoformat(session['day'])
+    return day - timedelta(hours=24 - night_start_hour) <= start < day + timedelta(hours=night_end_hour)
+
+
 def night_sessions(sessions: list[dict]) -> list[dict]:
-    """Select a day's overnight sleep: the main session (long_sleep preferred, else the longest), plus sessions
+    """Select a day's overnight sleep: the main session (the longest long_sleep), plus sessions
     within split_night_gap_minutes of it, to cover a night split by a long awakening.
 
+    Without a long_sleep, the longest session of at least fallback_main_minutes starting overnight (night_start_hour
+    the evening before to night_end_hour on the day) is used, as Oura sometimes types a short night as sleep or late_nap.
+    Otherwise the day has no overnight sleep, so naps don't stand in for a missing night.
     Later sessions are always included. Earlier sessions must also be mostly sleep (split_night_min_efficiency)
     and not an Oura nap type, which excludes dozes before bed. Other naps are excluded by the gap.
     """
     candidates = sorted((s for s in sessions if is_counted_session(s) and s.get('bedtime_start')),
                         key=lambda s: s['bedtime_start'])
-    if not candidates:
+    main_candidates = [s for s in candidates if s.get('type') == 'long_sleep']
+    if not main_candidates:
+        main_candidates = [s for s in candidates if is_overnight_start(s)
+                           and (s.get('time_in_bed') or 0) >= fallback_main_minutes * 60]
+    if not main_candidates:
         return []
-    main = max(candidates, key=lambda s: (s.get('type') == 'long_sleep', s.get('total_sleep_duration') or 0))
+    main = max(main_candidates, key=lambda s: s.get('total_sleep_duration') or 0)
     gap = timedelta(minutes=split_night_gap_minutes)
     i = candidates.index(main)
 
@@ -476,14 +494,14 @@ class Exporter:
                     RHR: sl.get('lowest_heart_rate'),
                     AVG_RHR: sl.get('average_heart_rate'),
                     HRV: sl.get('average_hrv'),
-                    SPO2: sp.get('spo2_percentage', {}).get('average'),
+                    SPO2: (sp.get('spo2_percentage') or {}).get('average') or None,  # Oura reports 0 for no data
                     RESP_RATE: sl.get('average_breath'),
                     BDI: sp.get('breathing_disturbance_index'),
                     AWAKE: duration(sl.get('awake_time')),
                     SLEEP_EFFICIENCY: sleep_eff,
                     RESTLESS: restless_periods,
                     AWAKENINGS: awakenings,
-                    ACTIVITY_SCORE: act.get('score'),
+                    ACTIVITY_SCORE: act.get('score') or None,  # 0 means no data (e.g. ring not worn)
                     TIME_IN_BED: duration(sl.get('time_in_bed')),
                     SLEEP_TIME: duration(sl.get('total_sleep_duration')),
                     DEEP_SLEEP: duration(sl.get('deep_sleep_duration')),
