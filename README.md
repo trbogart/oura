@@ -79,3 +79,11 @@ This behavior can be overridden using
 4. Install Python and create VM
 5. Run `pip install -r requirements.txt` in VM
 6. Run `python main.py`
+
+## Tests
+
+Run `python -m unittest discover tests` from the project root. The tests use an in-memory fake of
+the Oura API, so they need no network access or credentials.
+
+To also check the sleep staging output against known-good Zeo files (such as SomnoTrace's
+`SOMNOSTAGE` folder), set `ZEO_REFERENCE_DIR` to that folder; the test is skipped otherwise.
