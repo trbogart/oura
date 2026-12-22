@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
     Runs the daily health data jobs with default arguments:
-      1. ../copy_datalog/copy_oscar.py
-      2. ../copy_datalog/copy_somnotrace.py
-      3. main.py (Oura export)
+      1. copy_oscar.py
+      2. ../oura/main.py (Oura export)
+      3. import_oscar.py
+      4. copy_smb.py
 
     All scripts run with the "oura" conda environment's Python. Each one runs from its
     own folder so relative paths (.env, oura.csv, token file) resolve correctly.
@@ -23,13 +24,18 @@ $datalogDir = $PSScriptRoot
 $ouraDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'oura'
 
 $jobs = @(
-    @{ Name = 'OSCAR import from AirBridge'; Dir = $datalogDir; Script = 'import_oscar_airbridge.py' }
+    # Backup OSCAR data (today's imports will be backed up tomorrow)
+    @{ Name = 'Backup OSCAR'; Dir = $datalogDir; Script = 'copy_oscar.py' }
+
+    # Export Oura CSV file and Oura sleep staging
     @{ Name = 'Oura export'; Dir = $ouraDir; Script = 'main.py'; OpenOnExport = (Join-Path $ouraDir 'oura.csv') }
-    @{ Name = 'OSCAR import from Oura'; Dir = $datalogDir; Script = 'import_oscar_oura.py' }
-    # @{ Name = 'OSCAR import from SomnoTrace'; Dir = $datalogDir; Script = 'import_oscar_somnotrace.py' }
-    @{ Name = 'AirBridge copy'; Dir = $datalogDir; Script = 'copy_airbridge.py' }
-    # @{ Name = 'SomnoTrace copy'; Dir = $datalogDir; Script = 'copy_somnotrace.py' }
-    @{ Name = 'OSCAR copy'; Dir = $datalogDir; Script = 'copy_oscar.py' }
+
+    # Import enabled sources (AirBridge, SomnoTrace, Oura sleep staging) into OSCAR
+    # (must be done after the Oura export)
+    @{ Name = 'OSCAR import'; Dir = $datalogDir; Script = 'import_oscar.py' }
+
+    # Backup enabled SMB shares (AirBridge, SomnoTrace) to Dropbox directory
+    @{ Name = 'Backup SMB'; Dir = $datalogDir; Script = 'copy_smb.py' }
 )
 
 function Test-LaunchedFromExplorer {

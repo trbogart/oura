@@ -1,24 +1,13 @@
 import argparse
 import gzip
-import os
 import shutil
 from pathlib import Path
 from typing import Iterator, Optional, Tuple
 
-try:
-    from dotenv import load_dotenv
-except ImportError:  # python-dotenv is optional; real environment variables still work
-    load_dotenv = None
-
-
-def env_path(name: str) -> Optional[Path]:
-    value = os.environ.get(name)
-    return Path(value) if value else None
+from datalog_env import env_path
 
 
 def parse_args():
-    if load_dotenv:
-        load_dotenv(Path(__file__).with_name('.env'))
     source_default = env_path('OSCAR_DATA_DIR')
     target_default = env_path('OSCAR_TARGET_DIR')
 

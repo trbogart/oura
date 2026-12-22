@@ -25,13 +25,24 @@ Overwrite existing files if updated more recently.
 
 Use modern path handling.
 
-# copy_somnotrace
+# copy_smb
 
-Recursively copy new or updated files from SOMNOTRACE_DATA_DIR (or source arg) to SOMNOTRACE_TARGET_DIR (or target arg).
+For each source enabled by AIRBRIDGE_ENABLED / SOMNOTRACE_ENABLED, recursively copy new or updated files
+from <NAME>_DATA_DIR to <NAME>_TARGET_DIR.
 
-OXIMETRY/*.bin files are converted from the Viatom/Wellue binary format to the csv format
+For SomnoTrace, OXIMETRY/*.bin files are converted from the Viatom/Wellue binary format to the csv format
 
 Example headers: Time SpO2(%)    Pulse Rate(bpm)    Motion SpO2 Reminder PR Reminder
 
 The bin file is still copied. The csv file will be created if it doesn't exist or is outdated.
 
+
+# import_oscar
+
+Start OSCAR once with an --import for each source enabled by AIRBRIDGE_ENABLED, SOMNOTRACE_ENABLED and
+OURA_STAGING_ENABLED. Oura imports the Zeo-format YYYYMMDD.csv files in OURA_STAGING_DIR, ignoring days
+before OURA_STAGING_FIRST_DAY if defined.
+
+# Common
+
+python-dotenv is required; settings are loaded by datalog_env.py.

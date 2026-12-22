@@ -1,42 +1,21 @@
+"""Back up the enabled SMB data folders (AirBridge, SomnoTrace) into their target folders (see README.md)."""
 import argparse
-import os
 import shutil
 import struct
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Tuple
 
-try:
-    from dotenv import load_dotenv
-except ImportError:  # python-dotenv is optional; real environment variables still work
-    load_dotenv = None
-
-
-def env_path(name: str) -> Optional[Path]:
-    value = os.environ.get(name)
-    return Path(value) if value else None
+from datalog_env import env_enabled, env_path
 
 
 def parse_args():
-    if load_dotenv:
-        load_dotenv(Path(__file__).with_name('.env'))
-    source_default = env_path('SOMNOTRACE_DATA_DIR')
-    target_default = env_path('SOMNOTRACE_TARGET_DIR')
-
     parser = argparse.ArgumentParser(
-        description='Recursively copy new or updated Somnotrace files from <source> to <target>.')
-    parser.add_argument('-s', '--source', default=source_default, type=Path,
-                        help=f'Somnotrace data directory (default: $SOMNOTRACE_DATA_DIR = {source_default})')
-    parser.add_argument('-t', '--target', default=target_default, type=Path,
-                        help=f'Backup directory (default: $SOMNOTRACE_TARGET_DIR = {target_default})')
-    args = parser.parse_args()
-    if args.source is None:
-        parser.error('no source directory: pass --source or set SOMNOTRACE_DATA_DIR (environment or .env)')
-    if args.target is None:
-        parser.error('no target directory: pass --target or set SOMNOTRACE_TARGET_DIR (environment or .env)')
-    if not args.source.is_dir():
-        parser.error(f'source directory does not exist: {args.source}')
-    return args
+        description='Recursively copy new or updated files from each source enabled by AIRBRIDGE_ENABLED and '
+                    'SOMNOTRACE_ENABLED (environment or .env) from its <NAME>_DATA_DIR to its <NAME>_TARGET_DIR. '
+                    'SomnoTrace oximetry .bin files are also converted to CSV.')
+    return parser.parse_args()
 
 
 def needs_copy(src: Path, dest: Path) -> bool:
@@ -92,8 +71,8 @@ def viatom_bin_to_csv(src: Path, dest: Path) -> None:
     shutil.copystat(src, dest)
 
 
-def copy_tree(source: Path, target: Path) -> Tuple[int, int, int]:
-    """Copy new or updated files from source to target, converting oximetry .bin files to CSV.
+def copy_tree(source: Path, target: Path, convert_oximetry: bool) -> Tuple[int, int, int]:
+    """Copy new or updated files from source to target, optionally converting oximetry .bin files to CSV.
 
     Returns (copied, converted, skipped).
     """
@@ -104,7 +83,7 @@ def copy_tree(source: Path, target: Path) -> Tuple[int, int, int]:
     for file in sorted(f for f in source.rglob('*') if f.is_file()):
         dest = target / file.relative_to(source)
 
-        if is_viatom_bin(file, source):
+        if convert_oximetry and is_viatom_bin(file, source):
             csv_dest = dest.with_suffix('.csv')
             if needs_copy(file, csv_dest):
                 action = 'Reconverted' if csv_dest.exists() else 'Converted'
@@ -130,11 +109,44 @@ def copy_tree(source: Path, target: Path) -> Tuple[int, int, int]:
     return copied, converted, skipped
 
 
+# (name, environment variable prefix, convert oximetry .bin files to CSV)
+SOURCES = (
+    ('AirBridge', 'AIRBRIDGE', False),
+    ('SomnoTrace', 'SOMNOTRACE', True),
+)
+
+
+def copy_source(prefix: str, convert_oximetry: bool) -> str:
+    """Copy one source; returns a summary, or raises ValueError if it is misconfigured."""
+    source = env_path(f'{prefix}_DATA_DIR')
+    target = env_path(f'{prefix}_TARGET_DIR')
+    if source is None:
+        raise ValueError(f'{prefix}_DATA_DIR is not set')
+    if target is None:
+        raise ValueError(f'{prefix}_TARGET_DIR is not set')
+    if not source.is_dir():
+        raise ValueError(f'{prefix}_DATA_DIR directory does not exist: {source}')
+    copied, converted, skipped = copy_tree(source, target, convert_oximetry)
+    summary = f'copied {copied} file(s), '
+    if convert_oximetry:
+        summary += f'converted {converted} oximetry file(s) to CSV, '
+    return summary + f'skipped {skipped} unchanged file(s)'
+
+
 def main():
-    args = parse_args()
-    copied, converted, skipped = copy_tree(args.source, args.target)
-    print(f'Done. Copied {copied} file(s), converted {converted} oximetry file(s) to CSV, '
-          f'skipped {skipped} unchanged file(s).')
+    parse_args()
+    failed = []
+    for name, prefix, convert_oximetry in SOURCES:
+        try:
+            if not env_enabled(f'{prefix}_ENABLED'):
+                print(f'{name}: disabled ({prefix}_ENABLED)')
+                continue
+            print(f'{name}: {copy_source(prefix, convert_oximetry)}')
+        except (ValueError, OSError) as e:
+            print(f'{name}: error: {e}', file=sys.stderr)
+            failed.append(name)
+    if failed:
+        sys.exit(f'Failed: {", ".join(failed)}')
 
 
 if __name__ == '__main__':
