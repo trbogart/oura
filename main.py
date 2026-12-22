@@ -140,7 +140,7 @@ def combine_sessions(sessions: list[dict]) -> dict:
 
     Durations and counts are summed (gaps between sessions are not included), the lowest heart rate is the minimum,
     averages are weighted by sleep time, and latency comes from the longest session.
-    Adds 'awakenings', the summed count of awakenings within each session.
+    Adds 'awakenings': awakenings within each session, plus one for each gap between sessions.
     """
     if not sessions:
         return {}
@@ -164,7 +164,9 @@ def combine_sessions(sessions: list[dict]) -> dict:
         'average_hrv': weighted_average('average_hrv', None),  # Oura reports whole numbers
         'average_breath': weighted_average('average_breath'),
         'latency': longest.get('latency'),
-        'awakenings': total(None, [count_awakenings(s.get('sleep_phase_30_sec')) for s in sessions]),
+        # Awakenings within each session, plus one for each gap between sessions
+        'awakenings': total(None, [count_awakenings(s.get('sleep_phase_30_sec')) for s in sessions]
+                            + ([len(sessions) - 1] if len(sessions) > 1 else [])),
     }
     for key in ('time_in_bed', 'total_sleep_duration', 'awake_time', 'deep_sleep_duration', 'rem_sleep_duration',
                 'restless_periods'):
@@ -354,16 +356,33 @@ class Exporter:
                     existing_days.append(datetime.strptime(name[:8], '%Y%m%d').date())
         latest_day = max(existing_days, default=None)
 
+        # An Oura day's night belongs to the OSCAR day before it, so these day files are fully covered by the fetch
+        covered = set()
+        day = start_date
+        while day <= end_date:
+            covered.add(day - timedelta(days=1))
+            day += timedelta(days=1)
+
         count = 0
-        for day in sorted(days):
+        for day in sorted(set(days) | (covered if force else set())):
             path = os.path.join(sleep_staging_dir, day.strftime('%Y%m%d') + '.csv')
             exists = os.path.exists(path)
-            if exists and not force and day != latest_day:
+            fetched = days.get(day, {})
+            if force and day in covered:
+                # Rebuild from scratch, dropping sessions that are no longer selected
+                if not fetched:
+                    if exists:
+                        os.remove(path)
+                        print(f'Removed {path} (no overnight sleep)')
+                    continue
+                rows, new_rows = {}, fetched
+            elif exists and not force and day != latest_day:
                 continue
-            rows = read_zeo_rows(path) if exists else {}
-            new_rows = days[day] if force else {k: v for k, v in days[day].items() if k not in rows}
-            if not new_rows:
-                continue
+            else:
+                rows = read_zeo_rows(path) if exists else {}
+                new_rows = fetched if force else {k: v for k, v in fetched.items() if k not in rows}
+                if not new_rows:
+                    continue
             os.makedirs(sleep_staging_dir, exist_ok=True)
             write_zeo_rows(path, rows | new_rows)
             for key in sorted(new_rows):

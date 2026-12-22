@@ -34,7 +34,7 @@ is counted in full; an earlier session must also be at least 60% asleep and not 
 `late_nap`, to exclude dozes before bed. Sessions shorter than 30 minutes are ignored.
 
 When a night has more than one session, durations and restless periods are summed (gaps between
-sessions are not counted as time in bed or awakenings), lowest HR is the minimum, average HR, HRV
+sessions are not counted as time in bed), each gap counts as one awakening, lowest HR is the minimum, average HR, HRV
 and respiratory rate are weighted by sleep time, and latency comes from the longest session.
 Score, SpO2, activity and temperature fields are Oura's daily values; an SpO2 or activity score of
 0 (Oura's value when there is no data) is left blank.
@@ -45,8 +45,8 @@ There is one file per OSCAR (noon-to-noon) day, `<dir>/<YYYYMMDD>.csv`, with one
 session in start order. The same overnight sessions are written as for the CSV.
 
 Days with no file are written. Existing day files are left alone, except the most recent one,
-which gets any new sessions (such as the rest of a split night) added. With `--force`, every day in the date range
-is rewritten, with fetched sessions replacing rows that have the same start time. Staging is
+which gets any new sessions (such as the rest of a split night) added. With `--force`, every day file in the date range
+is rebuilt from scratch (and removed if the night has no overnight sleep). Staging is
 handled separately from the CSV, so either one can be filled in while the other is already
 up to date.
 
