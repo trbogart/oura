@@ -29,11 +29,11 @@ $jobs = @(
     @{ Name = 'Backup OSCAR'; Dir = $datalogDir; Script = 'copy_oscar.py' }
 
     # Export Oura CSV file and Oura sleep staging
-    @{ Name = 'Oura export'; Dir = $ouraDir; Script = 'main.py'; OpenOnExport = $true }
+    @{ Name = 'Export Oura'; Dir = $ouraDir; Script = 'export_oura.py'; OpenOnExport = $true }
 
     # Import enabled sources (AirBridge, SomnoTrace, Oura sleep staging) into OSCAR
     # (must be done after the Oura export)
-    @{ Name = 'OSCAR import'; Dir = $datalogDir; Script = 'import_oscar.py' }
+    @{ Name = 'Import OSCAR'; Dir = $datalogDir; Script = 'import_oscar.py' }
 
     # Backup enabled SMB shares (AirBridge, SomnoTrace) to Dropbox directory
     @{ Name = 'Backup SMB'; Dir = $datalogDir; Script = 'copy_smb.py' }
