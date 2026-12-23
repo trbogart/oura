@@ -299,8 +299,8 @@ calendar AS (
     AND julianday(next_date) - julianday(date) <= 8
 )
 SELECT
-  cal.date as date,
-  ROUND(sd.mask_on_hours, 2) as cpap_hrs,
+  cal.date as Date,
+  ROUND(sd.mask_on_hours, 2) as CpapHrs,
   -- Settings
   CASE CAST(cfg.mode AS INTEGER)
     WHEN 0 THEN 'CPAP'
@@ -310,108 +310,108 @@ SELECT
     WHEN 6 THEN 'VPAPauto'
     WHEN 16 THEN 'Unknown'  -- OSCAR found no usable settings for the night
     ELSE 'Unsupported (' || CAST(cfg.mode AS INTEGER) || ')'
-  END as mode,
+  END as Mode,
   CASE WHEN cfg.mode <> 16 THEN CASE CAST(cfg.mask AS INTEGER)
     WHEN 0 THEN 'Pillows' WHEN 1 THEN 'Full Face' WHEN 2 THEN 'Nasal'
     ELSE CASE WHEN cfg.mask IS NOT NULL THEN 'Unknown' END
-  END END as mask,
-  CASE CAST(cfg.climate_control AS INTEGER) WHEN 0 THEN 'Auto' WHEN 1 THEN 'Manual' END as climate,
-  CASE WHEN cfg.temp_enable >= 1 THEN cfg.temperature END as temp_c,
-  CASE WHEN cfg.humid_status >= 1 THEN cfg.humid_level END as humidity,
+  END END as Mask,
+  CASE CAST(cfg.climate_control AS INTEGER) WHEN 0 THEN 'Auto' WHEN 1 THEN 'Manual' END as Climate,
+  CASE WHEN cfg.temp_enable >= 1 THEN cfg.temperature END as TempC,
+  CASE WHEN cfg.humid_status >= 1 THEN cfg.humid_level END as Humidity,
   ROUND(CASE
     WHEN cfg.mode = 0 THEN cfg.set_pressure
     WHEN cfg.mode IN (1, 11) THEN cfg.max_pressure
     WHEN cfg.mode = 3 THEN cfg.ipap
     WHEN cfg.mode = 6 THEN cfg.max_ipap
-  END, 2) as set_ipap_max,
+  END, 2) as SetIpapMax,
   ROUND(CASE
     -- AirSense modes: EPR level, 0 when EPR is off
     WHEN cfg.mode IN (0, 1, 11) THEN CASE WHEN cfg.epr > 0 THEN COALESCE(cfg.epr_level, 0) ELSE 0 END
     -- Bilevel-S has no PS setting of its own
     WHEN cfg.mode = 3 THEN cfg.ipap - cfg.epap
     WHEN cfg.mode = 6 THEN cfg.ps
-  END, 2) as set_ps,
-  ROUND(cfg.ti_min, 2) as set_ti_min,
-  ROUND(cfg.ti_max, 2) as set_ti_max,
+  END, 2) as SetPs,
+  ROUND(cfg.ti_min, 2) as SetTiMin,
+  ROUND(cfg.ti_max, 2) as SetTiMax,
   CASE CAST(cfg.trigger_level AS INTEGER)
     WHEN 0 THEN 'Very Low' WHEN 1 THEN 'Low' WHEN 2 THEN 'Med' WHEN 3 THEN 'High' WHEN 4 THEN 'Very High'
-  END as "trigger",
+  END as "Trigger",
   CASE CAST(cfg.cycle_level AS INTEGER)
     WHEN 0 THEN 'Very Low' WHEN 1 THEN 'Low' WHEN 2 THEN 'Med' WHEN 3 THEN 'High' WHEN 4 THEN 'Very High'
-  END as "cycle",
-  CASE CAST(cfg.response AS INTEGER) WHEN 0 THEN 'Standard' WHEN 1 THEN 'Soft' END as response,
-  CASE WHEN cfg.rise_enable >= 1 THEN cfg.rise_time END as rise_time_ms,
+  END as "Cycle",
+  CASE CAST(cfg.response AS INTEGER) WHEN 0 THEN 'Standard' WHEN 1 THEN 'Soft' END as Response,
+  CASE WHEN cfg.rise_enable >= 1 THEN cfg.rise_time END as RiseTimeMs,
   -- Event counts (null when the day has no CPAP session). On summary-only nights OA, UA, H and CA
   -- are OSCAR's estimates from the machine's nightly indexes; RERA and user flags are not available.
-  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.oa_count, 0) END as obstructive_cnt,
-  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.ua_count, 0) END as unclassified_cnt,
-  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.h_count, 0) END as hypopnea_cnt,
-  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.ca_count, 0) END as clear_airway_cnt,
-  CASE WHEN d.has_detail = 1 THEN d.rera_count END as rera_cnt,
-  CASE WHEN d.has_detail = 1 THEN d.uf1_count END as user_flag1_cnt,
-  CASE WHEN d.has_detail = 1 THEN d.uf2_count END as user_flag2_cnt,
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.oa_count, 0) END as ObstructiveCnt,
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.ua_count, 0) END as UnclassifiedCnt,
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.h_count, 0) END as HypopneaCnt,
+  CASE WHEN sd.mask_on_hours > 0 THEN COALESCE(d.ca_count, 0) END as ClearAirwayCnt,
+  CASE WHEN d.has_detail = 1 THEN d.rera_count END as ReraCnt,
+  CASE WHEN d.has_detail = 1 THEN d.uf1_count END as UserFlag1Cnt,
+  CASE WHEN d.has_detail = 1 THEN d.uf2_count END as UserFlag2Cnt,
   -- Null when apneas were counted but no durations exist (summary-only data)
   CASE WHEN sd.mask_on_hours > 0
         AND NOT (d.apnea_seconds = 0 AND d.oa_count + d.ua_count + d.ca_count > 0)
-       THEN ROUND(d.apnea_seconds, 0) END as apnea_s,
+       THEN ROUND(d.apnea_seconds, 0) END as ApneaSec,
   -- Null when Steady Breathing is not enabled in OSCAR
-  ROUND(100.0 * d.steady_seconds / NULLIF(d.steady_total_seconds, 0), 2) as steady_pct,
+  ROUND(100.0 * d.steady_seconds / NULLIF(d.steady_total_seconds, 0), 2) as SteadyPct,
   -- Pressure / IPAP
-  ROUND(d.pressure_min, 2) as ipap_min,
-  ROUND(p.pressure_med, 2) as ipap_med,
-  ROUND(d.pressure_avg, 2) as ipap_avg,
-  ROUND(p.pressure_95th, 2) as ipap_p95,
+  ROUND(d.pressure_min, 2) as IpapMin,
+  ROUND(p.pressure_med, 2) as IpapMed,
+  ROUND(d.pressure_avg, 2) as IpapAvg,
+  ROUND(p.pressure_95th, 2) as IpapP95,
   -- EPAP
-  ROUND(d.epap_min, 2) as epap_min,
-  ROUND(p.epap_med, 2) as epap_med,
-  ROUND(d.epap_avg, 2) as epap_avg,
-  ROUND(p.epap_95th, 2) as epap_p95,
+  ROUND(d.epap_min, 2) as EpapMin,
+  ROUND(p.epap_med, 2) as EpapMed,
+  ROUND(d.epap_avg, 2) as EpapAvg,
+  ROUND(p.epap_95th, 2) as EpapP95,
   -- Minute ventilation (L/min)
-  ROUND(p.mv_med, 2) as minute_vent_med,
-  ROUND(p.mv_95th, 2) as minute_vent_p95,
-  ROUND(p.mv_995th, 2) as minute_vent_p995,
+  ROUND(p.mv_med, 2) as MinuteVentMed,
+  ROUND(p.mv_95th, 2) as MinuteVentP95,
+  ROUND(p.mv_995th, 2) as MinuteVentP995,
   -- Tidal volume (mL)
-  ROUND(p.tv_med, 1) as tidal_vol_med,
-  ROUND(p.tv_95th, 1) as tidal_vol_p95,
-  ROUND(p.tv_995th, 1) as tidal_vol_p995,
+  ROUND(p.tv_med, 1) as TidalVolMed,
+  ROUND(p.tv_95th, 1) as TidalVolP95,
+  ROUND(p.tv_995th, 1) as TidalVolP995,
   -- Respiratory rate (breaths/min)
-  ROUND(p.rr_med, 2) as resp_rate_med,
-  ROUND(p.rr_95th, 2) as resp_rate_p95,
+  ROUND(p.rr_med, 2) as RespRateMed,
+  ROUND(p.rr_95th, 2) as RespRateP95,
   -- Spontaneous cycle and trigger (bilevel machines only)
-  ROUND(d.spontcyc_min, 2) as spont_cycle_min,
-  ROUND(p.spontcyc_med, 2) as spont_cycle_med,
-  ROUND(d.spontcyc_avg, 2) as spont_cycle_avg,
-  ROUND(d.sponttrig_min, 2) as spont_trigger_min,
-  ROUND(p.sponttrig_med, 2) as spont_trigger_med,
-  ROUND(d.sponttrig_avg, 2) as spont_trigger_avg,
+  ROUND(d.spontcyc_min, 2) as SpontCycleMin,
+  ROUND(p.spontcyc_med, 2) as SpontCycleMed,
+  ROUND(d.spontcyc_avg, 2) as SpontCycleAvg,
+  ROUND(d.sponttrig_min, 2) as SpontTriggerMin,
+  ROUND(p.sponttrig_med, 2) as SpontTriggerMed,
+  ROUND(d.sponttrig_avg, 2) as SpontTriggerAvg,
   -- Inspiratory and expiratory time (seconds)
-  ROUND(p.ti_med, 2) as insp_time_med,
-  ROUND(p.ti_95th, 2) as insp_time_p95,
-  ROUND(p.te_med, 2) as exp_time_med,
-  ROUND(p.te_95th, 2) as exp_time_p95,
+  ROUND(p.ti_med, 2) as InspTimeMed,
+  ROUND(p.ti_95th, 2) as InspTimeP95,
+  ROUND(p.te_med, 2) as ExpTimeMed,
+  ROUND(p.te_95th, 2) as ExpTimeP95,
   -- Snore (0.0 to 5.0 scale)
-  ROUND(d.snore_avg, 3) as snore_avg,
+  ROUND(d.snore_avg, 3) as SnoreAvg,
   -- Leak rate (L/min)
-  ROUND(d.leak_avg, 3) as leak_avg,
-  ROUND(p.leak_95th, 2) as leak_p95,
+  ROUND(d.leak_avg, 3) as LeakAvg,
+  ROUND(p.leak_95th, 2) as LeakP95,
   -- Flow limitation (0.00 to 1.00 scale)
-  ROUND(d.fl_avg, 3) as flow_limit_avg,
-  ROUND(p.fl_95th, 2) as flow_limit_p95,
+  ROUND(d.fl_avg, 3) as FlowLimitAvg,
+  ROUND(p.fl_95th, 2) as FlowLimitP95,
   -- Oximetry (null when no session >= 30m has SpO2 readings)
-  CASE WHEN p.oxi_seconds > 0 THEN ROUND(p.oxi_seconds / 3600.0, 2) END as oxi_hrs,
-  CASE WHEN p.oxi_seconds > 0 THEN d.pc_count END as pulse_change_cnt,
-  CASE WHEN p.oxi_seconds > 0 THEN d.sd_count END as spo2_drop_cnt,
-  CAST(ROUND(p.t90_seconds) AS INTEGER) as t90_s,
-  CAST(ROUND(p.t94_seconds) AS INTEGER) as t94_s,
-  ROUND(d.spo2_min, 1) as spo2_min,
-  ROUND(p.spo2_med, 1) as spo2_med,
-  ROUND(d.spo2_avg, 2) as spo2_avg,
-  ROUND(d.pulse_min, 1) as pulse_min,
-  ROUND(p.pulse_med, 1) as pulse_med,
-  ROUND(p.pulse_95th, 1) as pulse_p95,
-  COALESCE(sd.cpap_sessions, 0) as cpap_sessions,
+  CASE WHEN p.oxi_seconds > 0 THEN ROUND(p.oxi_seconds / 3600.0, 2) END as OxiHrs,
+  CASE WHEN p.oxi_seconds > 0 THEN d.pc_count END as PulseChangeCnt,
+  CASE WHEN p.oxi_seconds > 0 THEN d.sd_count END as SpO2DropCnt,
+  CAST(ROUND(p.t90_seconds) AS INTEGER) as T90Sec,
+  CAST(ROUND(p.t94_seconds) AS INTEGER) as T94Sec,
+  ROUND(d.spo2_min, 1) as SpO2Min,
+  ROUND(p.spo2_med, 1) as SpO2Med,
+  ROUND(d.spo2_avg, 2) as SpO2Avg,
+  ROUND(d.pulse_min, 1) as PulseMin,
+  ROUND(p.pulse_med, 1) as PulseMed,
+  ROUND(p.pulse_95th, 1) as PulseP95,
+  COALESCE(sd.cpap_sessions, 0) as CpapSessions,
   -- Sessions with SpO2 data
-  COALESCE(d.oxi_sessions, 0) as oxi_sessions
+  COALESCE(d.oxi_sessions, 0) as OxiSessions
 FROM calendar cal
 LEFT JOIN session_days sd ON sd.oscar_date = cal.date
 LEFT JOIN daily d ON d.oscar_date = cal.date
