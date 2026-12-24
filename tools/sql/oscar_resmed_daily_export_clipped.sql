@@ -1,4 +1,4 @@
--- OSCAR 2.2.0 daily export for ResMed Air10 / Air11 (CPAP, AutoSet, Bilevel-S, VPAPauto)
+-- OSCAR 2.2.0 daily export for ResMed Air10 / Air11 (CPAP, AutoSet, Bilevel-S, VPAPauto, ASV, ASVAuto)
 -- One row per OSCAR day (noon to noon). Gaps of up to 7 nights without a qualifying session are
 -- filled with rows holding only the date and zero session counts. Longer gaps are left out.
 -- Oximetry is clipped to the night's CPAP sessions, using the individual samples. This needs
@@ -355,12 +355,14 @@ pct AS MATERIALIZED (
 session_config AS (
   SELECT
     d.oscar_date, d.id, d.start_time, d.duration,
-    -- ResMed mode: 0 CPAP, 1 AutoSet, 3 Bilevel-S, 6 VPAPauto, 11 AutoSet for Her.
+    -- ResMed mode: 0 CPAP, 1 AutoSet, 3 Bilevel-S, 6 VPAPauto, 7 ASV, 8 ASVAuto,
+    -- 11 AutoSet for Her.
     -- PAPMode is OSCAR's guess when the card has no settings record for the day.
     COALESCE(
       MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_mode' THEN st.value END),
       MAX(CASE WHEN LOWER(c.channel_code) = 'papmode'
-               THEN CASE CAST(st.value AS INTEGER) WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 3 WHEN 4 THEN 6 END END)
+               THEN CASE CAST(st.value AS INTEGER) WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 3 WHEN 4 THEN 6
+                                              WHEN 6 THEN 7 WHEN 7 THEN 8 END END)
     ) as mode,
     MAX(CASE WHEN LOWER(c.channel_code) = 'pressure' THEN st.value END) as set_pressure,
     MAX(CASE WHEN LOWER(c.channel_code) = 'pressuremin' THEN st.value END) as min_pressure,
@@ -369,7 +371,10 @@ session_config AS (
     MAX(CASE WHEN LOWER(c.channel_code) = 'ipaphi' THEN st.value END) as max_ipap,
     MAX(CASE WHEN LOWER(c.channel_code) = 'epap' THEN st.value END) as epap,
     MAX(CASE WHEN LOWER(c.channel_code) = 'epaplo' THEN st.value END) as min_epap,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'epaphi' THEN st.value END) as max_epap,
     MAX(CASE WHEN LOWER(c.channel_code) = 'ps' THEN st.value END) as ps,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'psmin' THEN st.value END) as min_ps,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'psmax' THEN st.value END) as max_ps,
     MAX(CASE WHEN LOWER(c.channel_code) = 'epr' THEN st.value END) as epr,
     MAX(CASE WHEN LOWER(c.channel_code) = 'eprlevel' THEN st.value END) as epr_level,
     MAX(CASE WHEN LOWER(c.channel_code) = 'rms9_mask' THEN st.value END) as mask,
@@ -425,6 +430,8 @@ SELECT
     WHEN 11 THEN 'AutoSet for Her'
     WHEN 3 THEN 'Bilevel-S'
     WHEN 6 THEN 'VPAPauto'
+    WHEN 7 THEN 'ASV'
+    WHEN 8 THEN 'ASVAuto'
     WHEN 16 THEN 'Unknown'  -- OSCAR found no usable settings for the night
     ELSE 'Unsupported (' || CAST(cfg.mode AS INTEGER) || ')'
   END as Mode,
@@ -439,37 +446,54 @@ SELECT
   --   CPAP, AutoSet: EPAP = pressure - EPR, but never below 4 (the machine's own floor)
   --   Bilevel-S: fixed EPAP and IPAP, so minimum = maximum
   --   VPAPauto: IPAP minimum = min EPAP + PS, EPAP maximum = max IPAP - PS
+  --   ASV: fixed EPAP; IPAP = EPAP + min/max PS
+  --   ASVAuto: IPAP minimum = min EPAP + min PS, IPAP maximum = max EPAP + max PS
   ROUND(CASE
     WHEN cfg.mode = 0 THEN MAX(cfg.set_pressure - cfg.epr_drop, MIN(cfg.set_pressure, 4))
     WHEN cfg.mode IN (1, 11) THEN MAX(cfg.min_pressure - cfg.epr_drop, MIN(cfg.min_pressure, 4))
-    WHEN cfg.mode = 3 THEN cfg.epap
-    WHEN cfg.mode = 6 THEN cfg.min_epap
+    WHEN cfg.mode IN (3, 7) THEN cfg.epap
+    WHEN cfg.mode IN (6, 8) THEN cfg.min_epap
   END, 2) as SetEpapMin,
   ROUND(CASE
     WHEN cfg.mode = 0 THEN MAX(cfg.set_pressure - cfg.epr_drop, MIN(cfg.set_pressure, 4))
     WHEN cfg.mode IN (1, 11) THEN MAX(cfg.max_pressure - cfg.epr_drop, MIN(cfg.max_pressure, 4))
-    WHEN cfg.mode = 3 THEN cfg.epap
+    WHEN cfg.mode IN (3, 7) THEN cfg.epap
     WHEN cfg.mode = 6 THEN cfg.max_ipap - cfg.ps
+    WHEN cfg.mode = 8 THEN cfg.max_epap
   END, 2) as SetEpapMax,
   ROUND(CASE
     WHEN cfg.mode = 0 THEN cfg.set_pressure
     WHEN cfg.mode IN (1, 11) THEN cfg.min_pressure
     WHEN cfg.mode = 3 THEN cfg.ipap
     WHEN cfg.mode = 6 THEN cfg.min_epap + cfg.ps
+    WHEN cfg.mode = 7 THEN cfg.epap + cfg.min_ps
+    WHEN cfg.mode = 8 THEN cfg.min_epap + cfg.min_ps
   END, 2) as SetIpapMin,
   ROUND(CASE
     WHEN cfg.mode = 0 THEN cfg.set_pressure
     WHEN cfg.mode IN (1, 11) THEN cfg.max_pressure
     WHEN cfg.mode = 3 THEN cfg.ipap
     WHEN cfg.mode = 6 THEN cfg.max_ipap
+    WHEN cfg.mode = 7 THEN cfg.epap + cfg.max_ps
+    WHEN cfg.mode = 8 THEN cfg.max_epap + cfg.max_ps
   END, 2) as SetIpapMax,
+  -- Pressure support. Minimum and maximum differ only in the ASV modes.
   ROUND(CASE
     -- AirSense modes: EPR level, 0 when EPR is off
     WHEN cfg.mode IN (0, 1, 11) THEN cfg.epr_drop
     -- Bilevel-S has no PS setting of its own
     WHEN cfg.mode = 3 THEN cfg.ipap - cfg.epap
     WHEN cfg.mode = 6 THEN cfg.ps
-  END, 2) as SetPs,
+    WHEN cfg.mode IN (7, 8) THEN cfg.min_ps
+  END, 2) as SetPsMin,
+  ROUND(CASE
+    -- AirSense modes: EPR level, 0 when EPR is off
+    WHEN cfg.mode IN (0, 1, 11) THEN cfg.epr_drop
+    -- Bilevel-S has no PS setting of its own
+    WHEN cfg.mode = 3 THEN cfg.ipap - cfg.epap
+    WHEN cfg.mode = 6 THEN cfg.ps
+    WHEN cfg.mode IN (7, 8) THEN cfg.max_ps
+  END, 2) as SetPsMax,
   ROUND(cfg.ti_min, 2) as SetTiMin,
   ROUND(cfg.ti_max, 2) as SetTiMax,
   CASE CAST(cfg.trigger_level AS INTEGER)
