@@ -363,10 +363,12 @@ session_config AS (
                THEN CASE CAST(st.value AS INTEGER) WHEN 1 THEN 0 WHEN 2 THEN 1 WHEN 3 THEN 3 WHEN 4 THEN 6 END END)
     ) as mode,
     MAX(CASE WHEN LOWER(c.channel_code) = 'pressure' THEN st.value END) as set_pressure,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'pressuremin' THEN st.value END) as min_pressure,
     MAX(CASE WHEN LOWER(c.channel_code) = 'pressuremax' THEN st.value END) as max_pressure,
     MAX(CASE WHEN LOWER(c.channel_code) = 'ipap' THEN st.value END) as ipap,
     MAX(CASE WHEN LOWER(c.channel_code) = 'ipaphi' THEN st.value END) as max_ipap,
     MAX(CASE WHEN LOWER(c.channel_code) = 'epap' THEN st.value END) as epap,
+    MAX(CASE WHEN LOWER(c.channel_code) = 'epaplo' THEN st.value END) as min_epap,
     MAX(CASE WHEN LOWER(c.channel_code) = 'ps' THEN st.value END) as ps,
     MAX(CASE WHEN LOWER(c.channel_code) = 'epr' THEN st.value END) as epr,
     MAX(CASE WHEN LOWER(c.channel_code) = 'eprlevel' THEN st.value END) as epr_level,
@@ -392,6 +394,8 @@ session_config AS (
 config AS MATERIALIZED (
   SELECT * FROM (
     SELECT sc.*,
+      -- EPR level in effect, 0 when EPR is off
+      CASE WHEN epr > 0 THEN COALESCE(epr_level, 0) ELSE 0 END as epr_drop,
       ROW_NUMBER() OVER (PARTITION BY oscar_date ORDER BY mode = 16, duration DESC, start_time, id) as rn
     FROM session_config sc
     WHERE mode IS NOT NULL
@@ -431,6 +435,28 @@ SELECT
   CASE CAST(cfg.climate_control AS INTEGER) WHEN 0 THEN 'Auto' WHEN 1 THEN 'Manual' END as Climate,
   CASE WHEN cfg.temp_enable >= 1 THEN cfg.temperature END as TempC,
   CASE WHEN cfg.humid_status >= 1 THEN cfg.humid_level END as Humidity,
+  -- Pressure limits, calculated where the mode has no such setting:
+  --   CPAP, AutoSet: EPAP = pressure - EPR, but never below 4 (the machine's own floor)
+  --   Bilevel-S: fixed EPAP and IPAP, so minimum = maximum
+  --   VPAPauto: IPAP minimum = min EPAP + PS, EPAP maximum = max IPAP - PS
+  ROUND(CASE
+    WHEN cfg.mode = 0 THEN MAX(cfg.set_pressure - cfg.epr_drop, MIN(cfg.set_pressure, 4))
+    WHEN cfg.mode IN (1, 11) THEN MAX(cfg.min_pressure - cfg.epr_drop, MIN(cfg.min_pressure, 4))
+    WHEN cfg.mode = 3 THEN cfg.epap
+    WHEN cfg.mode = 6 THEN cfg.min_epap
+  END, 2) as SetEpapMin,
+  ROUND(CASE
+    WHEN cfg.mode = 0 THEN MAX(cfg.set_pressure - cfg.epr_drop, MIN(cfg.set_pressure, 4))
+    WHEN cfg.mode IN (1, 11) THEN MAX(cfg.max_pressure - cfg.epr_drop, MIN(cfg.max_pressure, 4))
+    WHEN cfg.mode = 3 THEN cfg.epap
+    WHEN cfg.mode = 6 THEN cfg.max_ipap - cfg.ps
+  END, 2) as SetEpapMax,
+  ROUND(CASE
+    WHEN cfg.mode = 0 THEN cfg.set_pressure
+    WHEN cfg.mode IN (1, 11) THEN cfg.min_pressure
+    WHEN cfg.mode = 3 THEN cfg.ipap
+    WHEN cfg.mode = 6 THEN cfg.min_epap + cfg.ps
+  END, 2) as SetIpapMin,
   ROUND(CASE
     WHEN cfg.mode = 0 THEN cfg.set_pressure
     WHEN cfg.mode IN (1, 11) THEN cfg.max_pressure
@@ -439,7 +465,7 @@ SELECT
   END, 2) as SetIpapMax,
   ROUND(CASE
     -- AirSense modes: EPR level, 0 when EPR is off
-    WHEN cfg.mode IN (0, 1, 11) THEN CASE WHEN cfg.epr > 0 THEN COALESCE(cfg.epr_level, 0) ELSE 0 END
+    WHEN cfg.mode IN (0, 1, 11) THEN cfg.epr_drop
     -- Bilevel-S has no PS setting of its own
     WHEN cfg.mode = 3 THEN cfg.ipap - cfg.epap
     WHEN cfg.mode = 6 THEN cfg.ps
