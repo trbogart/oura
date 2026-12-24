@@ -100,7 +100,7 @@ channel_rows AS MATERIALIZED (
     'userflag1', 'userflag2', 'pulsechange', 'spo2drop', 'o2drop',
     'steadybreathing', 'steadybreathingspan',
     'pressure', 'ipap', 'epap', 'leak', 'flg', 'snore',
-    'minutevent', 'tidalvolume', 'resprate', 'ti', 'te',
+    'minutevent', 'tgmv', 'tidalvolume', 'resprate', 'ti', 'te', 'csr',
     'rmvent_spontcyc', 'rmvent_sponttrig',
     'spo2', 'pulse'
   )
@@ -135,6 +135,8 @@ daily AS MATERIALIZED (
     -- An event's value is its length in seconds, so sum = total seconds.
     -- Same events as "Total time in apnea" on OSCAR's Daily page (OA + UA + H + CA).
     SUM(CASE WHEN code IN ('obstructive', 'apnea', 'hypopnea', 'clearairway') THEN sum ELSE 0 END) as apnea_seconds,
+    -- Cheyne-Stokes spans are stored the same way
+    SUM(CASE WHEN code = 'csr' THEN sum ELSE 0 END) as csr_seconds,
     -- Steady Breathing: flagged seconds / seconds in sessions where OSCAR calculated it
     SUM(CASE WHEN code = 'steadybreathingspan' THEN sum ELSE 0 END) as steady_seconds,
     SUM(CASE WHEN code = 'steadybreathing' THEN duration END) / 1000.0 as steady_total_seconds,
@@ -179,7 +181,7 @@ histogram AS MATERIALIZED (
       (SELECT MIN(el.event_type) FROM event_lists el
        WHERE el.session_id = ch.session_id AND el.channel_id = ch.channel_id) as list_type
     FROM chans ch
-    WHERE ch.code IN ('pressure', 'epap', 'leak', 'flg', 'minutevent', 'tidalvolume',
+    WHERE ch.code IN ('pressure', 'epap', 'leak', 'flg', 'minutevent', 'tgmv', 'tidalvolume',
                       'resprate', 'ti', 'te', 'rmvent_spontcyc', 'rmvent_sponttrig', 'spo2', 'pulse')
   ) x
   JOIN session_channel_values v ON v.session_channel_id = x.sc_id
@@ -189,13 +191,18 @@ cumulative AS (
   SELECT
     oscar_date, code, value, seconds,
     SUM(seconds) OVER (PARTITION BY oscar_date, code ORDER BY value) as cum_seconds,
-    SUM(seconds) OVER (PARTITION BY oscar_date, code) as total_seconds
+    SUM(seconds) OVER (PARTITION BY oscar_date, code) as total_seconds,
+    -- The same without zeros, which are oximeter dropouts
+    SUM(CASE WHEN value > 0 THEN seconds ELSE 0 END) OVER (PARTITION BY oscar_date, code ORDER BY value) as cum_read,
+    SUM(CASE WHEN value > 0 THEN seconds ELSE 0 END) OVER (PARTITION BY oscar_date, code) as total_read
   FROM histogram
 ),
 -- Time-weighted percentiles, the way OSCAR's Daily page calculates them
 percentiles AS (
   SELECT
     oscar_date, code,
+    MIN(CASE WHEN cum_seconds > total_seconds * 0.05 THEN value END) as p05,
+    MIN(CASE WHEN value > 0 AND cum_read > total_read * 0.05 THEN value END) as p05_read,
     MIN(CASE WHEN cum_seconds > total_seconds * 0.50 THEN value END) as med,
     MIN(CASE WHEN cum_seconds > total_seconds * 0.95 THEN value END) as p95,
     MIN(CASE WHEN cum_seconds > total_seconds * 0.995 THEN value END) as p995,
@@ -212,12 +219,16 @@ pct AS MATERIALIZED (
     MAX(CASE WHEN code = 'pressure' THEN p95 END) as pressure_95th,
     MAX(CASE WHEN code = 'epap' THEN med END) as epap_med,
     MAX(CASE WHEN code = 'epap' THEN p95 END) as epap_95th,
+    MAX(CASE WHEN code = 'minutevent' THEN p05 END) as mv_5th,
     MAX(CASE WHEN code = 'minutevent' THEN med END) as mv_med,
     MAX(CASE WHEN code = 'minutevent' THEN p95 END) as mv_95th,
     MAX(CASE WHEN code = 'minutevent' THEN p995 END) as mv_995th,
+    MAX(CASE WHEN code = 'tgmv' THEN med END) as target_mv_med,
+    MAX(CASE WHEN code = 'tidalvolume' THEN p05 END) as tv_5th,
     MAX(CASE WHEN code = 'tidalvolume' THEN med END) as tv_med,
     MAX(CASE WHEN code = 'tidalvolume' THEN p95 END) as tv_95th,
     MAX(CASE WHEN code = 'tidalvolume' THEN p995 END) as tv_995th,
+    MAX(CASE WHEN code = 'resprate' THEN p05 END) as rr_5th,
     MAX(CASE WHEN code = 'resprate' THEN med END) as rr_med,
     MAX(CASE WHEN code = 'resprate' THEN p95 END) as rr_95th,
     MAX(CASE WHEN code = 'rmvent_spontcyc' THEN med END) as spontcyc_med,
@@ -230,6 +241,7 @@ pct AS MATERIALIZED (
     MAX(CASE WHEN code = 'flg' THEN p95 END) as fl_95th,
     MAX(CASE WHEN code = 'pulse' THEN med END) as pulse_med,
     MAX(CASE WHEN code = 'pulse' THEN p95 END) as pulse_95th,
+    MAX(CASE WHEN code = 'spo2' THEN p05_read END) as spo2_5th,
     MAX(CASE WHEN code = 'spo2' THEN med END) as spo2_med,
     -- Time with actual SpO2 readings, so dropouts and time without the oximeter don't count
     MAX(CASE WHEN code = 'spo2' THEN seconds_read END) as oxi_seconds,
@@ -306,6 +318,19 @@ calendar AS (
   FROM calendar
   WHERE date(date, '+1 day') < next_date
     AND julianday(next_date) - julianday(date) <= 8
+),
+-- ASV modes only: share of time IPAP is within 0.5 of the highest value the PS maximum allows.
+-- Exact for ASV (fixed EPAP), approximate for ASVAuto (uses the night's median EPAP).
+ps_limit AS (
+  SELECT h.oscar_date,
+    100.0 * SUM(CASE WHEN h.value >= p.epap_med + cfg.max_ps - 0.5 THEN h.seconds ELSE 0 END)
+      / NULLIF(SUM(h.seconds), 0) as at_max_pct
+  FROM histogram h
+  JOIN pct p ON p.oscar_date = h.oscar_date
+  JOIN config cfg ON cfg.oscar_date = h.oscar_date
+  WHERE h.code = 'pressure' AND cfg.mode IN (7, 8)
+    AND p.epap_med IS NOT NULL AND cfg.max_ps IS NOT NULL
+  GROUP BY h.oscar_date
 )
 SELECT
   cal.date as Date,
@@ -404,6 +429,8 @@ SELECT
   CASE WHEN sd.mask_on_hours > 0
         AND NOT (d.apnea_seconds = 0 AND d.oa_count + d.ua_count + d.ca_count > 0)
        THEN ROUND(d.apnea_seconds, 0) END as ApneaSec,
+  -- Cheyne-Stokes breathing flagged by the machine. 0 can also mean the machine doesn't flag it.
+  CASE WHEN d.has_detail = 1 THEN ROUND(d.csr_seconds, 0) END as CsrSec,
   -- Null when Steady Breathing is not enabled in OSCAR
   ROUND(100.0 * d.steady_seconds / NULLIF(d.steady_total_seconds, 0), 2) as SteadyPct,
   -- Pressure / IPAP
@@ -416,15 +443,25 @@ SELECT
   ROUND(p.epap_med, 2) as EpapMed,
   ROUND(d.epap_avg, 2) as EpapAvg,
   ROUND(p.epap_95th, 2) as EpapP95,
+  -- Delivered pressure support, from the IPAP and EPAP percentiles. PLACEHOLDER: approximate in
+  -- ASVAuto, and not yet checked that the machine records real IPAP changes in the ASV modes.
+  ROUND(p.pressure_med - p.epap_med, 2) as PsMed,
+  ROUND(p.pressure_95th - p.epap_95th, 2) as PsP95,
+  ROUND(pl.at_max_pct, 2) as PsMaxPct,
   -- Minute ventilation (L/min)
+  ROUND(p.mv_5th, 2) as MinuteVentP05,
   ROUND(p.mv_med, 2) as MinuteVentMed,
   ROUND(p.mv_95th, 2) as MinuteVentP95,
   ROUND(p.mv_995th, 2) as MinuteVentP995,
+  -- Target ventilation. Null unless the machine records it; it records 0 in modes without a target.
+  ROUND(NULLIF(p.target_mv_med, 0), 2) as TargetVentMed,
   -- Tidal volume (mL)
+  ROUND(p.tv_5th, 1) as TidalVolP05,
   ROUND(p.tv_med, 1) as TidalVolMed,
   ROUND(p.tv_95th, 1) as TidalVolP95,
   ROUND(p.tv_995th, 1) as TidalVolP995,
   -- Respiratory rate (breaths/min)
+  ROUND(p.rr_5th, 2) as RespRateP05,
   ROUND(p.rr_med, 2) as RespRateMed,
   ROUND(p.rr_95th, 2) as RespRateP95,
   -- Spontaneous cycle and trigger (bilevel machines only)
@@ -454,6 +491,7 @@ SELECT
   CAST(ROUND(p.t90_seconds) AS INTEGER) as T90Sec,
   CAST(ROUND(p.t94_seconds) AS INTEGER) as T94Sec,
   ROUND(d.spo2_min, 1) as SpO2Min,
+  ROUND(p.spo2_5th, 1) as SpO2P05,
   ROUND(p.spo2_med, 1) as SpO2Med,
   ROUND(d.spo2_avg, 2) as SpO2Avg,
   ROUND(d.pulse_min, 1) as PulseMin,
@@ -467,4 +505,5 @@ LEFT JOIN session_days sd ON sd.oscar_date = cal.date
 LEFT JOIN daily d ON d.oscar_date = cal.date
 LEFT JOIN pct p ON p.oscar_date = cal.date
 LEFT JOIN config cfg ON cfg.oscar_date = cal.date
+LEFT JOIN ps_limit pl ON pl.oscar_date = cal.date
 ORDER BY cal.date
