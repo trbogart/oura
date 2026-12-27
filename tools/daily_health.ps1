@@ -3,8 +3,9 @@
     Runs the daily health data jobs with default arguments:
       1. copy_oscar.py
       2. ../export_oura.py
-      3. import_oscar.py
-      4. copy_smb.py
+      3. ../trim_oura_sleep_phasing.py
+      4. import_oscar.py
+      5. copy_smb.py
 
     All scripts run with the "oura" conda environment's Python. Each one runs from its
     own folder so relative paths (oura_data, token file) resolve correctly.
@@ -25,18 +26,21 @@ $toolsDir = $PSScriptRoot
 $ouraDir = Split-Path $PSScriptRoot -Parent
 
 $jobs = @(
-    # Backup OSCAR data (today's imports will be backed up tomorrow)
-    @{ Name = 'Backup OSCAR'; Dir = $toolsDir; Script = 'copy_oscar.py' }
-
     # Export Oura CSV file and Oura sleep staging
     @{ Name = 'Export Oura'; Dir = $ouraDir; Script = 'export_oura.py'; OpenOnExport = $true }
 
+    # Trim Oura sleep staging to the CPAP sessions (must be done after the Oura export)
+    @{ Name = 'Trim Oura sleep staging'; Dir = $ouraDir; Script = 'trim_oura_sleep_phasing.py' }
+
     # Import enabled sources (AirBridge, SomnoTrace, Oura sleep staging) into OSCAR
-    # (must be done after the Oura export)
+    # (must be done after trimming the Oura sleep staging)
     @{ Name = 'Import OSCAR'; Dir = $toolsDir; Script = 'import_oscar.py' }
 
     # Backup enabled SMB shares (AirBridge, SomnoTrace) to Dropbox directory
     @{ Name = 'Backup SMB'; Dir = $toolsDir; Script = 'copy_smb.py' }
+
+    # Backup OSCAR data
+    @{ Name = 'Backup OSCAR'; Dir = $toolsDir; Script = 'copy_oscar.py' }
 )
 
 function Test-LaunchedFromExplorer {

@@ -8,7 +8,7 @@ Scripts for backing up sleep data into a single folder (for example, one synced 
 - **`import_oscar.py`** starts OSCAR to import data from the enabled sources (AirBridge,
   SomnoTrace, Oura sleep staging).
 - **`daily_health.ps1`** (or **`daily_health.cmd`**) runs all of the above, plus the Oura export
-  (`../export_oura.py`).
+  (`../export_oura.py`) and sleep staging trim (`../trim_oura_sleep_phasing.py`).
 
 The copy scripts only copy files that are new or have changed since the last run, so they are
 safe to run repeatedly. They never modify or delete anything in the source folders.
@@ -38,6 +38,7 @@ AIRBRIDGE_DATA_DIR = C:\Users\me\AirBridge
 AIRBRIDGE_TARGET_DIR = C:\Users\me\Dropbox\Sleep\AirBridge
 
 OURA_SLEEP_STAGING_DIR = C:\Users\me\CPAP\Staging
+OURA_SLEEP_STAGING_TO_OSCAR_DIR = C:\Users\me\CPAP\StagingTrimmed
 OURA_SLEEP_STAGING_TO_OSCAR_ENABLED = true
 OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY = 20261219
 OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS = 7
@@ -137,7 +138,8 @@ Starts OSCAR once, with an `--import` for each enabled source:
 - `<latest>` is the most recent date-named subfolder (for example `202611`), found by sorting
   the names. If a folder has no dated subfolder, that import is left out.
 - The Oura staging files are the Zeo-format `YYYYMMDD.csv` files the Oura export writes to
-  `OURA_SLEEP_STAGING_DIR`. To import from another folder, set `OURA_SLEEP_STAGING_TO_OSCAR_DIR`.
+  `OURA_SLEEP_STAGING_DIR`. If `OURA_SLEEP_STAGING_TO_OSCAR_DIR` is set, the files are imported from
+  there instead: the copies trimmed to the CPAP sessions by `../trim_oura_sleep_phasing.py`.
   If `OURA_SLEEP_STAGING_TO_OSCAR_MAX_DAYS` is set (a positive whole number), only that many of
   the most recent day files are imported, after any `OURA_SLEEP_STAGING_TO_OSCAR_FIRST_DAY` cutoff.
   Without either setting, the whole folder is imported
@@ -161,8 +163,9 @@ Runs the daily jobs in this order, each with its default arguments:
 
 1. `copy_oscar.py` (today's imports are backed up tomorrow)
 2. Oura export (`../export_oura.py`), which also writes the Oura sleep staging files
-3. `import_oscar.py`
-4. `copy_smb.py`
+3. Sleep staging trim (`../trim_oura_sleep_phasing.py`)
+4. `import_oscar.py`
+5. `copy_smb.py`
 
 Every script runs with the Python from the `oura` conda environment (`%USERPROFILE%\anaconda3\envs\oura\python.exe`),
 from its own folder, so that relative paths such as `oura_data` resolve. If a job fails, the others still run, and the script exits with code 1 at the end. If

@@ -205,7 +205,11 @@ def zeo_sleep_staging(session: dict) -> tuple[datetime, str] | None:
     if session.get('bedtime_end') and start.tzinfo:
         end = end.astimezone(datetime.fromisoformat(session['bedtime_end']).tzinfo)
     start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+    return start, zeo_row(start, end, detailed)
 
+
+def zeo_row(start: datetime, end: datetime, detailed: list[int]) -> str:
+    """Build a Zeo-format CSV row (without line ending) from local times and 30-second Zeo stage codes."""
     # 5-minute graph: most common stage in each 10-epoch block, ties going to the lowest code
     graph = []
     for i in range(0, len(detailed), 10):
@@ -224,7 +228,7 @@ def zeo_sleep_staging(session: dict) -> tuple[datetime, str] | None:
     fmt = '%Y-%m-%d %H:%M:%S'
     fields = [start.strftime(fmt), end.strftime(fmt), end.strftime(fmt), zq, time_to_z, wake, rem, light, deep,
               awakenings, 0, '"' + ' '.join(map(str, detailed)) + '"', '"' + ' '.join(map(str, graph)) + '"']
-    return start, ','.join(map(str, fields))
+    return ','.join(map(str, fields))
 
 
 def oscar_day(start: datetime) -> date:
