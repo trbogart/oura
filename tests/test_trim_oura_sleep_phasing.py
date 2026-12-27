@@ -3,6 +3,7 @@ import contextlib
 import csv
 import io
 import os
+import struct
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -21,12 +22,23 @@ def minutes(n: float) -> timedelta:
     return timedelta(minutes=n)
 
 
-def write_edf(data_dir: Path, start: datetime, records: int):
-    """Write just the fixed EDF header, which is all that is read."""
-    folder = data_dir / 'DATALOG' / f'{start:%Y%m%d}'
-    folder.mkdir(parents=True, exist_ok=True)
-    header = (' ' * 168 + f'{start:%d.%m.%y%H.%M.%S}' + ' ' * 52 + f'{records:<8}' + f'{60:<8}').ljust(256)
-    (folder / f'{start:%Y%m%d_%H%M%S}_BRP.edf').write_bytes(header.encode('ascii'))
+def write_str(data_dir: Path, *sessions: tuple[datetime, int]):
+    """Write an STR.edf with these sessions, given as start time and length in minutes."""
+    days: dict[int, list[tuple[int, int]]] = {}
+    for start, length in sessions:
+        since_epoch = start - datetime(1970, 1, 1, 12)
+        mask_on = since_epoch.seconds // 60
+        days.setdefault(since_epoch.days, []).append((mask_on, mask_on + length))
+    signals = (('Date', 1), ('MaskOn', 10), ('MaskOff', 10), ('Other', 3))
+    header = (f'{"":184}{256 * (len(signals) + 1):<8}{"":44}{len(days):<8}{86400:<8}{len(signals):<4}'
+              + ''.join(f'{label:16}' for label, _ in signals) + ' ' * 200 * len(signals)
+              + ''.join(f'{count:<8}' for _, count in signals) + ' ' * 32 * len(signals))
+    data = header.encode('ascii')
+    for day, times in sorted(days.items()):
+        times = times + [(-1, -1)] * (10 - len(times))
+        data += struct.pack('<24h', day, *(on for on, _ in times), *(off for _, off in times), 7, 8, 9)
+    data_dir.mkdir(exist_ok=True)
+    (data_dir / 'STR.edf').write_bytes(data)
 
 
 def staging_row(start: datetime, detailed: list[int]) -> str:
@@ -34,25 +46,28 @@ def staging_row(start: datetime, detailed: list[int]) -> str:
 
 
 class CpapSessionTest(unittest.TestCase):
-    def test_reads_sessions_and_skips_empty_and_corrupt_files(self):
+    def read(self, *sessions: tuple[datetime, int]) -> list[trim.Interval]:
         with tempfile.TemporaryDirectory() as tmp:
-            data_dir = Path(tmp)
-            write_edf(data_dir, at('01:00:30'), 90)
-            write_edf(data_dir, at('04:00'), 0)
-            write_edf(data_dir, at('05:00'), -1)
-            (data_dir / 'DATALOG' / 'bad_BRP.edf').write_bytes(b'0')
-            with contextlib.redirect_stderr(io.StringIO()) as err:
-                sessions = trim.read_cpap_sessions(data_dir)
-            self.assertEqual([(at('01:00:30'), at('02:30:30'))], sessions)
-            self.assertIn('bad_BRP.edf', err.getvalue())
+            write_str(Path(tmp), *sessions)
+            return trim.read_cpap_sessions(Path(tmp) / 'STR.edf')
 
-    def test_sessions_with_any_gap_stay_separate(self):
-        a, b = (at('01:00'), at('02:00')), (at('02:00:01'), at('03:00'))
-        self.assertEqual([a, b], trim.merge_overlapping([b, a]))
+    def test_reads_sessions_on_both_sides_of_midnight_and_noon(self):
+        self.assertEqual([(at('11:00'), at('11:30')), (at('12:00'), at('13:00')), (at('21:55'), at('01:26', 21)),
+                          (at('01:42', 21), at('06:00', 21))],
+                         self.read((at('11:00'), 30), (at('12:00'), 60), (at('21:55'), 211), (at('01:42', 21), 258)))
 
-    def test_merges_overlapping_sessions(self):
-        outer, inner = (at('01:00'), at('04:00')), (at('02:00'), at('03:00'))
-        self.assertEqual([outer], trim.merge_overlapping([outer, inner, outer]))
+    def test_skips_empty_and_unfinished_sessions(self):
+        unfinished = -1 - 14 * 60  # stored as a mask off time of -1
+        self.assertEqual([(at('01:00'), at('02:00'))],
+                         self.read((at('01:00'), 60), (at('01:30', 21), 0), (at('02:00', 22), unfinished)))
+
+    def test_invalid_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'STR.edf'
+            for content in (b'', b'0' * 100, b' ' * 1000):
+                path.write_bytes(content)
+                with self.assertRaises(ValueError):
+                    trim.read_cpap_sessions(path)
 
     def test_margins_meet_in_the_middle_of_a_short_gap(self):
         windows = trim.add_margin([(at('01:00'), at('02:00')), (at('02:08'), at('03:00'))], minutes(5))
@@ -95,7 +110,8 @@ class MainTest(unittest.TestCase):
         self.source.mkdir()
         self.row = staging_row(at('00:00'), [3] * 960)
         write_zeo_rows(str(self.source / '20261219.csv'), {'2026-12-20 00:00:00': self.row})
-        write_edf(self.cpap, at('01:00'), 60)
+        write_str(self.cpap, (at('01:00'), 60))
+        (self.cpap / 'DATALOG' / '20261219').mkdir(parents=True)
         self.env = {'OURA_SLEEP_STAGING_DIR': str(self.source), 'OURA_SLEEP_STAGING_TO_OSCAR_DIR': str(self.target),
                     'AIRBRIDGE_ENABLED': 'true', 'AIRBRIDGE_DATA_DIR': str(self.cpap)}
 
@@ -123,15 +139,16 @@ class MainTest(unittest.TestCase):
 
     def test_later_cpap_session_is_added_and_rerun_is_up_to_date(self):
         self.run_main()
-        write_edf(self.cpap, at('03:00'), 30)
+        write_str(self.cpap, (at('01:00'), 60), (at('03:00'), 30))
         self.run_main()
         self.assertEqual([('00:55:00', '02:05:00'), ('02:55:00', '03:35:00')], self.spans())
         self.assertIn('0 files written, 1 up to date', self.run_main())
 
     def test_short_sessions_are_dropped(self):
-        write_edf(self.cpap, at('03:00'), 19)  # too short, even though the margins would make it 29 minutes
-        write_edf(self.cpap, at('04:00'), 10)  # too short, although close to the next one
-        write_edf(self.cpap, at('04:12'), 20)
+        write_str(self.cpap, (at('01:00'), 60),
+                  (at('03:00'), 19),  # too short, even though the margins would make it 29 minutes
+                  (at('04:00'), 10),  # too short, although close to the next one
+                  (at('04:12'), 20))
         self.run_main()
         self.assertEqual([('00:55:00', '02:05:00'), ('04:07:00', '04:37:00')], self.spans())
         self.run_main('-l', '19')
@@ -145,13 +162,34 @@ class MainTest(unittest.TestCase):
         self.assertIn('1 without matching CPAP', self.run_main())
         self.assertFalse((self.target / '20261221.csv').exists())
 
+    def test_night_without_datalog_folder_is_skipped(self):
+        write_zeo_rows(str(self.source / '20261220.csv'),
+                       {'2026-12-20 22:00:00': staging_row(at('22:00'), [3] * 960)})
+        write_str(self.cpap, (at('01:00'), 60), (at('23:00'), 60), (at('01:00', 21), 60))
+        self.run_main()
+        self.assertEqual(['20261219.csv'], [p.name for p in self.target.iterdir()])
+        (self.cpap / 'DATALOG' / '20261220').mkdir()
+        self.run_main()
+        self.assertEqual(2, len(read_zeo_rows(str(self.target / '20261220.csv'))))
+
+    def test_missing_datalog(self):
+        (self.cpap / 'DATALOG' / '20261219').rmdir()
+        (self.cpap / 'DATALOG').rmdir()
+        with self.assertRaises(SystemExit):
+            self.run_main()
+
     def test_refuses_to_overwrite_source(self):
         with self.assertRaises(SystemExit):
             self.run_main(OURA_SLEEP_STAGING_TO_OSCAR_DIR=str(self.source))
 
-    def test_requires_a_cpap_source(self):
+    def test_does_nothing_without_airbridge(self):
+        self.assertIn('not trimming', self.run_main(AIRBRIDGE_ENABLED='false', SOMNOTRACE_ENABLED='true'))
+        self.assertFalse(self.target.exists())
+
+    def test_missing_summary_file(self):
+        (self.cpap / 'STR.edf').unlink()
         with self.assertRaises(SystemExit):
-            self.run_main(AIRBRIDGE_ENABLED='false')
+            self.run_main()
 
     def test_does_nothing_without_target(self):
         self.assertIn('not trimming', self.run_main(OURA_SLEEP_STAGING_TO_OSCAR_DIR=''))

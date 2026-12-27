@@ -1,16 +1,17 @@
-"""Trim the Oura sleep staging files to the CPAP sessions, for import into OSCAR (see README.md).
+"""Trim the Oura sleep staging files to the AirBridge CPAP sessions, for import into OSCAR (see README.md).
 
 Run after export_oura.py. The original staging files are never modified.
 """
 import csv
 import os
 import re
+import struct
 import sys
 from argparse import ArgumentParser, ArgumentTypeError
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from export_oura import read_zeo_rows, write_zeo_rows, zeo_row
+from export_oura import oscar_day, read_zeo_rows, write_zeo_rows, zeo_row
 from tools.datalog_env import env_enabled, env_path
 
 default_margin_minutes = 5  # staging kept before and after each CPAP session
@@ -22,45 +23,44 @@ ZEO_TIME_FORMAT = '%Y-%m-%d %H:%M:%S'
 Interval = tuple[datetime, datetime]
 
 
-def read_edf_interval(path: Path) -> Interval | None:
-    """Read the local start and end times from an EDF file's header, or None if it holds no data."""
-    with open(path, 'rb') as f:
-        header = f.read(256)
-    if len(header) < 256:
-        raise ValueError('incomplete EDF header')
-    start = datetime.strptime(header[168:184].decode('ascii'), '%d.%m.%y%H.%M.%S')
-    records, seconds = int(header[236:244]), float(header[244:252])
-    if records <= 0:  # mask never on (0), or still being recorded (-1)
-        return None
-    return start, start + timedelta(seconds=records * seconds)
+def read_cpap_sessions(str_path: Path) -> list[Interval]:
+    """Read the CPAP sessions, in order, from a ResMed summary file (STR.edf).
 
-
-def read_cpap_sessions(data_dir: Path) -> list[Interval]:
-    """Read the CPAP sessions in a ResMed data folder: one per flow (BRP) file."""
-    sessions = []
-    for path in sorted((data_dir / 'DATALOG').rglob('*_BRP.edf')):
-        try:
-            session = read_edf_interval(path)
-        except (OSError, ValueError) as e:
-            print(f'Warning: skipping {path}: {e}', file=sys.stderr)
-            continue
-        if session:
-            sessions.append(session)
-    return sessions
-
-
-def merge_overlapping(sessions: list[Interval]) -> list[Interval]:
-    """Merge sessions that overlap (the same night read from two sources), returning them in order.
-
-    Sessions with any gap between them stay separate.
+    It has one record per noon-to-noon day, with up to 10 mask on and mask off times in minutes after noon. Unlike
+    the detailed DATALOG files, it includes sessions recorded while AirBridge was off.
     """
-    merged: list[Interval] = []
-    for start, end in sorted(sessions):
-        if merged and start < merged[-1][1]:
-            merged[-1] = merged[-1][0], max(merged[-1][1], end)
-        else:
-            merged.append((start, end))
-    return merged
+    data = str_path.read_bytes()
+    try:
+        header_size, signal_count = int(data[184:192]), int(data[252:256])
+
+        def signal_fields(offset: int, width: int) -> list[str]:
+            start = 256 + signal_count * offset
+            return [data[start + i * width:start + (i + 1) * width].decode('latin-1').strip()
+                    for i in range(signal_count)]
+
+        labels = signal_fields(0, 16)
+        sample_counts = [int(count) for count in signal_fields(216, 8)]
+        # 16-bit samples, whose stored values are the actual values for these signals
+        columns = {label: slice(sum(sample_counts[:i]), sum(sample_counts[:i + 1])) for i, label in enumerate(labels)}
+        date_column, on_column, off_column = columns['Date'], columns['MaskOn'], columns['MaskOff']
+        record = struct.Struct(f'<{sum(sample_counts)}h')
+        records = [record.unpack_from(data, offset)
+                   for offset in range(header_size, len(data) - record.size + 1, record.size)]
+    except (KeyError, ValueError, struct.error) as e:
+        raise ValueError(f'invalid ResMed summary file {str_path}: {e!r}') from e
+
+    sessions = []
+    for values in records:
+        noon = datetime(1970, 1, 1, 12) + timedelta(days=values[date_column][0])
+        for mask_on, mask_off in zip(values[on_column], values[off_column]):
+            if 0 <= mask_on < mask_off:  # unused entries are -1
+                sessions.append((noon + timedelta(minutes=mask_on), noon + timedelta(minutes=mask_off)))
+    return sorted(sessions)
+
+
+def drop_nights_without_datalog(sessions: list[Interval], datalog_dir: Path) -> list[Interval]:
+    """Drop sessions on (noon-to-noon) days with no DATALOG folder, such as those from before AirBridge was used."""
+    return [(start, end) for start, end in sessions if (datalog_dir / f'{oscar_day(start):%Y%m%d}').is_dir()]
 
 
 def drop_short_sessions(sessions: list[Interval], min_length: timedelta) -> list[Interval]:
@@ -69,7 +69,7 @@ def drop_short_sessions(sessions: list[Interval], min_length: timedelta) -> list
 
 
 def add_margin(sessions: list[Interval], margin: timedelta) -> list[Interval]:
-    """Extend ordered, separate sessions by margin on both sides.
+    """Extend ordered sessions by margin on both sides.
 
     Where two margins would overlap, they meet in the middle of the gap, so no staging is included twice.
     """
@@ -126,23 +126,6 @@ def trim_staging(source: Path, target: Path, windows: list[Interval]):
           f'{skipped} without matching CPAP sessions')
 
 
-def cpap_data_dirs() -> list[Path]:
-    """Return the data folder of each enabled CPAP source."""
-    dirs = []
-    for name in ('AIRBRIDGE', 'SOMNOTRACE'):
-        if not env_enabled(f'{name}_ENABLED'):
-            continue
-        path = env_path(f'{name}_DATA_DIR')
-        if path is None:
-            raise ValueError(f'{name}_DATA_DIR is not set')
-        if not (path / 'DATALOG').is_dir():
-            raise ValueError(f'{name}_DATA_DIR has no DATALOG directory: {path}')
-        dirs.append(path)
-    if not dirs:
-        raise ValueError('no CPAP source: set AIRBRIDGE_ENABLED or SOMNOTRACE_ENABLED')
-    return dirs
-
-
 def parse_minutes(value: str) -> timedelta:
     try:
         minutes = float(value)
@@ -157,7 +140,7 @@ def main():
     # String defaults (from the environment) are validated by parse_minutes too
     margin_default = os.getenv('OURA_SLEEP_STAGING_TRIM_MARGIN_MINUTES') or str(default_margin_minutes)
     min_session_default = os.getenv('OURA_SLEEP_STAGING_TRIM_MIN_SESSION_MINUTES') or str(default_min_session_minutes)
-    parser = ArgumentParser(description='Trim Oura sleep staging files to the CPAP sessions')
+    parser = ArgumentParser(description='Trim Oura sleep staging files to the AirBridge CPAP sessions')
     parser.add_argument('-m', '--margin', type=parse_minutes, default=margin_default,
                         help='Minutes of staging to keep before and after each CPAP session '
                              f'(default $OURA_SLEEP_STAGING_TRIM_MARGIN_MINUTES or {default_margin_minutes})')
@@ -166,6 +149,13 @@ def main():
                              f'(default $OURA_SLEEP_STAGING_TRIM_MIN_SESSION_MINUTES or {default_min_session_minutes})')
     args = parser.parse_args()
 
+    try:
+        enabled = env_enabled('AIRBRIDGE_ENABLED')
+    except ValueError as e:
+        sys.exit(f'Error: {e}')
+    if not enabled:
+        print('AirBridge is disabled (AIRBRIDGE_ENABLED); not trimming sleep staging')
+        return
     target = env_path('OURA_SLEEP_STAGING_TO_OSCAR_DIR')
     if target is None:
         print('OURA_SLEEP_STAGING_TO_OSCAR_DIR is not set; not trimming sleep staging')
@@ -175,13 +165,18 @@ def main():
         sys.exit(f'Error: OURA_SLEEP_STAGING_DIR is not set or does not exist: {source}')
     if source.resolve() == target.resolve():
         sys.exit('Error: OURA_SLEEP_STAGING_TO_OSCAR_DIR must be different from OURA_SLEEP_STAGING_DIR')
+    data_dir = env_path('AIRBRIDGE_DATA_DIR')
+    if data_dir is None:
+        sys.exit('Error: AIRBRIDGE_DATA_DIR is not set')
+    datalog_dir = data_dir / 'DATALOG'
+    if not datalog_dir.is_dir():
+        sys.exit(f'Error: AIRBRIDGE_DATA_DIR has no DATALOG directory: {data_dir}')
     try:
-        data_dirs = cpap_data_dirs()
-    except ValueError as e:
+        sessions = read_cpap_sessions(data_dir / 'STR.edf')
+    except (OSError, ValueError) as e:
         sys.exit(f'Error: {e}')
 
-    sessions = [s for data_dir in data_dirs for s in read_cpap_sessions(data_dir)]
-    sessions = merge_overlapping(drop_short_sessions(sessions, args.min_session))
+    sessions = drop_short_sessions(drop_nights_without_datalog(sessions, datalog_dir), args.min_session)
     trim_staging(source, target, add_margin(sessions, args.margin))
 
 

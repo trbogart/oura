@@ -86,11 +86,12 @@ This behavior can be overridden using
 file in `OURA_SLEEP_STAGING_DIR` to `OURA_SLEEP_STAGING_TO_OSCAR_DIR`, trimmed to the CPAP sessions
 plus 5 minutes on each side. It does nothing if `OURA_SLEEP_STAGING_TO_OSCAR_DIR` is not set.
 
-CPAP sessions are read from the `DATALOG` folder of each enabled source: `AIRBRIDGE_DATA_DIR` (if
-`AIRBRIDGE_ENABLED`) and `SOMNOTRACE_DATA_DIR` (if `SOMNOTRACE_ENABLED`). Sessions
-shorter than 20 minutes (such as mask tests) are ignored. Each remaining session gets its own row,
-with the totals recalculated; if the gap between two is too short for both margins, they meet in the
-middle. Sessions that overlap, such as the same night in both sources, are treated as one.
+CPAP session times are read from ResMed's summary file, `AIRBRIDGE_DATA_DIR/STR.edf`, to the minute.
+Unlike the detailed `DATALOG` files, it includes sessions recorded while AirBridge was off. Nights
+with no `DATALOG/YYYYMMDD` folder at all (such as those before AirBridge was used) are skipped. Nothing is
+trimmed unless `AIRBRIDGE_ENABLED` is true. (SomnoTrace does its own sleep staging.) Sessions shorter than
+20 minutes (such as mask tests) are ignored. Each remaining session gets its own row, with the totals
+recalculated; if the gap between two is too short for both margins, they meet in the middle.
 
 Every file is checked on each run and rewritten if the result changed, so CPAP data that arrives late
 is picked up. Days without matching CPAP sessions are not written, but a trimmed file that already
